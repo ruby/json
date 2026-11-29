@@ -1392,6 +1392,15 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_rfc8785 '{"a":1,"b":2}', { a: 1, 'b' => 2 }
   end
 
+  def test_rfc8785_colliding_keys_raise_generator_error
+    hash = { '1' => 1, 1 => 2 }
+    error = assert_raise(JSON::GeneratorError) { JSON.generate(hash, rfc8785: true) }
+    assert_equal %(detected duplicate key "1"), error.message[/\Adetected duplicate key "1"/]
+
+    assert_raise(JSON::GeneratorError) { JSON.generate({ :'1' => 1, 1 => 2 }, rfc8785: true) }
+    assert_raise(JSON::GeneratorError) { JSON::Coder.new(rfc8785: true).dump(hash) }
+  end
+
   def test_rfc8785_key_order_with_as_json
     key = Object.new
     def key.to_s

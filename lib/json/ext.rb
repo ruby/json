@@ -80,7 +80,8 @@ module JSON
       def on_duplicate_key(hash, as_json)
         set = {}
         hash.each_key do |key|
-          key = coerce_key(key, as_json)
+          # Without an `as_json` converter keys are stringified, as the caller does when sorting.
+          key = as_json ? coerce_key(key, as_json) : key.to_s
           if set[key]
             raise GeneratorError.new("detected duplicate key #{key.inspect}", key)
           else

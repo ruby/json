@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+* Fix `JSON.generate(hash, rfc8785: true)` raising `NoMethodError` instead of `JSON::GeneratorError` for a hash with colliding keys such as `{ "1" => 1, 1 => 2 }`.
+
 ### 2026-11-24 (3.2.0)
 
 * The `script_safe: true` option of `JSON.generate` no longer escapes forward slashes `/`, and instead escapes script tag
