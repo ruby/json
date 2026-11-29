@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+* Properly raise `JSON::GeneratorError` instead of `NoMethodError` when encountering duplicate keys in rfc8785 mode.
+
 ### 2026-11-24 (3.2.0)
 
 * The `script_safe: true` option of `JSON.generate` no longer escapes forward slashes `/`, and instead escapes script tag
