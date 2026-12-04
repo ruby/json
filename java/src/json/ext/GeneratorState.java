@@ -231,6 +231,7 @@ public class GeneratorState extends RubyObject {
 
     @JRubyMethod
     public IRubyObject initialize_copy(ThreadContext context, IRubyObject vOrig) {
+        checkFrozen();
         Ruby runtime = context.runtime;
         if (!(vOrig instanceof GeneratorState)) {
             throw runtime.newTypeError(vOrig, getType());
