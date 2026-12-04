@@ -196,7 +196,7 @@ module JSON
         attr_reader :max_nesting
 
         def max_nesting=(max_nesting)
-          max_nesting ||= 0
+          max_nesting = max_nesting ? integer_config(max_nesting) : 0
           if max_nesting.negative?
             raise ArgumentError, "max_nesting must be >= 0 (got #{max_nesting})"
           end
@@ -256,10 +256,15 @@ module JSON
         attr_reader :depth
 
         def depth=(depth)
+          depth = depth ? integer_config(depth) : 0
           if depth.negative?
             raise ArgumentError, "depth must be >= 0 (got #{depth})"
           end
           @depth = depth
+        end
+
+        private def integer_config(value)
+          Integer.try_convert(value) or raise TypeError, "no implicit conversion of #{value.class} into Integer"
         end
 
         def check_max_nesting # :nodoc:
