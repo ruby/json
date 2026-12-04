@@ -386,7 +386,9 @@ public class GeneratorState extends RubyObject {
         if (asJSON.isNil() || asJSON == context.getRuntime().getFalse()) {
             this.asJSON = null;
         } else {
-            this.asJSON = (RubyProc)TypeConverter.convertToType(asJSON, context.getRuntime().getProc(), "to_proc");
+            RubyProc proc = (RubyProc)TypeConverter.convertToType(asJSON, context.getRuntime().getProc(), "to_proc");
+            checkFrozen();
+            this.asJSON = proc;
         }
         return asJSON;
     }
@@ -408,6 +410,7 @@ public class GeneratorState extends RubyObject {
         if (value < 0) {
             throw context.runtime.newArgumentError("max_nesting must be >= 0 (got: " + value + ")");
         }
+        checkFrozen();
         maxNesting = value;
         return max_nesting;
     }
@@ -559,7 +562,9 @@ public class GeneratorState extends RubyObject {
     @JRubyMethod(name="depth=")
     public IRubyObject depth_set(ThreadContext context, IRubyObject vDepth) {
         checkFrozen();
-        depth = checkDepth(context, RubyNumeric.num2long(vDepth));
+        long value = checkDepth(context, RubyNumeric.num2long(vDepth));
+        checkFrozen();
+        depth = value;
         return vDepth;
     }
 
@@ -602,7 +607,11 @@ public class GeneratorState extends RubyObject {
         this.arrayNl = stringConfig(opts, "array_nl", this.arrayNl);
         this.objectNl = stringConfig(opts, "object_nl", this.objectNl);
 
-        if (opts.hasKey("as_json")) this.asJSON = opts.getProc("as_json");
+        if (opts.hasKey("as_json")) {
+            RubyProc proc = opts.getProc("as_json");
+            checkFrozen();
+            this.asJSON = proc;
+        }
 
         maxNesting = opts.getLong("max_nesting", maxNesting);
         if (maxNesting < 0) {
