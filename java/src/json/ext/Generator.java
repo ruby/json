@@ -492,7 +492,9 @@ public final class Generator {
                     buffer.write(arrayNLBytes, arrayNLBegin, arrayNLSize);
                 }
             }
-            Utils.repeatWrite(buffer, indentUnit, depth);
+            if (!arrayNLEmpty) {
+                Utils.repeatWrite(buffer, indentUnit, depth);
+            }
             generateFor(context, session, element, buffer);
         }
 
@@ -619,8 +621,8 @@ public final class Generator {
         int oldDepth = state.decreaseDepth();
         if (!firstPair && !objectNl.isEmpty()) {
             buffer.write(objectNLBytes);
+            Utils.repeatWrite(buffer, state.getIndent(), oldDepth);
         }
-        Utils.repeatWrite(buffer, state.getIndent(), oldDepth);
         buffer.write('}');
     }
 
