@@ -2214,7 +2214,9 @@ static VALUE cParser_parse(JSON_ParserConfig *config, VALUE src)
 static VALUE cParserConfig_parse(VALUE self, VALUE Vsource)
 {
     GET_PARSER_CONFIG;
-    return cParser_parse(config, Vsource);
+    VALUE result = cParser_parse(config, Vsource);
+    RB_GC_GUARD(self);
+    return result;
 }
 
 static VALUE cParser_m_parse(VALUE klass, VALUE Vsource, VALUE opts)
