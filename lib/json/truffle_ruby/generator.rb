@@ -196,11 +196,7 @@ module JSON
         attr_reader :max_nesting
 
         def max_nesting=(max_nesting)
-          max_nesting = max_nesting ? integer_config(max_nesting) : 0
-          if max_nesting.negative?
-            raise ArgumentError, "max_nesting must be >= 0 (got #{max_nesting})"
-          end
-          @max_nesting = max_nesting
+          @max_nesting = max_nesting ? nesting_config("max_nesting", max_nesting) : 0
         end
 
         # If this attribute is set to true, script tags and HTML comments will be escaped in
@@ -256,15 +252,24 @@ module JSON
         attr_reader :depth
 
         def depth=(depth)
-          depth = depth ? integer_config(depth) : 0
-          if depth.negative?
-            raise ArgumentError, "depth must be >= 0 (got #{depth})"
-          end
-          @depth = depth
+          @depth = depth ? nesting_config("depth", depth) : 0
         end
 
         private def integer_config(value)
           Integer.try_convert(value) or raise TypeError, "no implicit conversion of #{value.class} into Integer"
+        end
+
+        # Mirrors NUM2INT in the C extension.
+        private def nesting_config(name, value)
+          value = integer_config(value)
+          if value > 2**31 - 1
+            raise RangeError, "integer #{value} too big to convert to 'int'"
+          elsif value < -(2**31)
+            raise RangeError, "integer #{value} too small to convert to 'int'"
+          elsif value.negative?
+            raise ArgumentError, "#{name} must be >= 0 (got #{value})"
+          end
+          value
         end
 
         def check_max_nesting # :nodoc:
@@ -347,17 +352,13 @@ module JSON
           allow_duplicate_key: @allow_duplicate_key, script_safe: @script_safe, strict: @strict,
           max_nesting: @max_nesting, rfc8785: @rfc8785
         )
-          if depth.negative?
-            raise ArgumentError, "depth must be >= 0 (got #{depth})"
-          end
+          depth = depth ? nesting_config("depth", depth) : 0
 
           if max_nesting && !(Integer === max_nesting)
             raise TypeError, ":max_nesting must be `false` or an Integer, got: #{max_nesting.class}"
           end
 
-          if max_nesting && max_nesting.negative?
-            raise ArgumentError, "max_nesting must be >= 0 (got #{max_nesting})"
-          end
+          max_nesting = max_nesting ? nesting_config("max_nesting", max_nesting) : 0
 
           @indent = indent || ''
           @space = space || ''
@@ -377,7 +378,7 @@ module JSON
           @allow_duplicate_key = allow_duplicate_key
           @script_safe = script_safe
           @strict = strict
-          @max_nesting = max_nesting || 0
+          @max_nesting = max_nesting
           self.rfc8785 = rfc8785
 
           validate_rfc8785

@@ -89,7 +89,7 @@ final class OptionsReader {
         IRubyObject value = get(key);
         if (value == null) return defaultValue;
         if (!value.isTrue()) return 0;
-        return RubyNumeric.fix2int(value);
+        return RubyNumeric.num2int(value);
     }
 
     long getLong(String key, long defaultValue) {
