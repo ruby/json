@@ -104,7 +104,7 @@ public class Parser extends RubyObject {
         Ruby runtime = context.runtime;
 
         OptionsReader opts   = new OptionsReader(context, options);
-        this.maxNesting      = opts.getLong("max_nesting", DEFAULT_MAX_NESTING);
+        this.maxNesting      = opts.getInt("max_nesting", DEFAULT_MAX_NESTING);
         if (maxNesting < 0) {
             throw runtime.newArgumentError("max_nesting must be >= 0 (got: " + maxNesting + ")");
         }

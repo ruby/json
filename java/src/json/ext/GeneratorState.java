@@ -406,7 +406,7 @@ public class GeneratorState extends RubyObject {
     @JRubyMethod(name="max_nesting=")
     public IRubyObject max_nesting_set(ThreadContext context, IRubyObject max_nesting) {
         checkFrozen();
-        long value = RubyNumeric.num2long(max_nesting);
+        long value = RubyNumeric.num2int(max_nesting);
         if (value < 0) {
             throw context.runtime.newArgumentError("max_nesting must be >= 0 (got: " + value + ")");
         }
@@ -562,7 +562,7 @@ public class GeneratorState extends RubyObject {
     @JRubyMethod(name="depth=")
     public IRubyObject depth_set(ThreadContext context, IRubyObject vDepth) {
         checkFrozen();
-        long value = checkDepth(context, RubyNumeric.num2long(vDepth));
+        long value = checkDepth(context, RubyNumeric.num2int(vDepth));
         checkFrozen();
         depth = value;
         return vDepth;
@@ -613,7 +613,7 @@ public class GeneratorState extends RubyObject {
             this.asJSON = proc;
         }
 
-        maxNesting = opts.getLong("max_nesting", maxNesting);
+        maxNesting = opts.getInt("max_nesting", (int) maxNesting);
         if (maxNesting < 0) {
             throw context.runtime.newArgumentError("max_nesting must be >= 0 (got: " + maxNesting + ")");
         }
@@ -623,7 +623,7 @@ public class GeneratorState extends RubyObject {
         strict = opts.getBool("strict", strict);
         bufferInitialLength = opts.getLong("buffer_initial_length", bufferInitialLength);
 
-        depth = checkDepth(context, opts.getLong("depth", depth));
+        depth = checkDepth(context, opts.getInt("depth", (int) depth));
         this.allowDuplicateKey = opts.getBool("allow_duplicate_key", allowDuplicateKey);
 
         if (opts.hasKey("sort_keys")) sortKeys = normalizeSortKeys(context, opts.get("sort_keys"));
@@ -694,9 +694,6 @@ public class GeneratorState extends RubyObject {
     private static long checkDepth(ThreadContext context, long depth) {
         if (depth < 0) {
             throw context.runtime.newArgumentError("depth must be >= 0 (got: " + depth + ")");
-        }
-        if (depth > Integer.MAX_VALUE) {
-            throw context.runtime.newArgumentError("depth is too large (got: " + depth + ")");
         }
         return depth;
     }
