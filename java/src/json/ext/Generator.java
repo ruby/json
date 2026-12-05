@@ -58,7 +58,7 @@ public final class Generator {
                 .forGeneration(context);
         Session session = new Session(state);
         state.validateRfc8785(context);
-        int depth = state.depth;
+        long depth = state.depth;
         try {
             return handler.generateNew(context, session, object);
         } finally {
@@ -90,7 +90,7 @@ public final class Generator {
         GeneratorState state = config.forGeneration(context);
         Session session = new Session(state);
         state.validateRfc8785(context);
-        int depth = state.depth;
+        long depth = state.depth;
 
         try {
             Handler<? super T> handler = getHandlerFor(context.runtime, object);
@@ -449,12 +449,12 @@ public final class Generator {
         @Override
         int guessSize(ThreadContext context, Session session, RubyArray<IRubyObject> object) {
             GeneratorState state = session.getState(context);
-            int depth = state.getDepth();
-            int perItem =
+            long depth = state.getDepth();
+            long perItem =
                     4                                           // prealloc
                             + (depth + 1) * state.getIndent().length()  // indent
                             + 1 + state.getArrayNl().length();          // ',' arrayNl
-            return 2 + object.size() * perItem;
+            return (int) Math.min(2 + object.size() * perItem, Integer.MAX_VALUE);
         }
 
         @Override
@@ -465,7 +465,7 @@ public final class Generator {
 
     static void generateArray(ThreadContext context, Session session, RubyArray<IRubyObject> object, OutputStream buffer) throws IOException {
         GeneratorState state = session.getState(context);
-        int depth = state.increaseDepth(context);
+        long depth = state.increaseDepth(context);
 
         if (object.isEmpty()) {
             buffer.write(EMPTY_ARRAY_BYTES);
@@ -512,12 +512,12 @@ public final class Generator {
         @Override
         int guessSize(ThreadContext context, Session session, RubyHash object) {
             GeneratorState state = session.getState(context);
-            int perItem =
+            long perItem =
                     12    // key, colon, comma
                             + (state.getDepth() + 1) * state.getIndent().length()
                             + state.getSpaceBefore().length()
                             + state.getSpace().length();
-            return 2 + object.size() * perItem;
+            return (int) Math.min(2 + object.size() * perItem, Integer.MAX_VALUE);
         }
 
         @Override
@@ -583,7 +583,7 @@ public final class Generator {
 
     static void generateHash(ThreadContext context, Session session, RubyHash object, OutputStream buffer) throws IOException {
         final GeneratorState state = session.getState(context);
-        final int depth = state.increaseDepth(context);
+        final long depth = state.increaseDepth(context);
 
         if (object.isEmpty()) {
             buffer.write(EMPTY_HASH_BYTES);
@@ -600,7 +600,7 @@ public final class Generator {
 
         final ByteList objectNl = state.getObjectNl();
         byte[] objectNLBytes = objectNl.unsafeBytes();
-        final byte[] indent = Utils.repeat(state.getIndent(), depth);
+        final byte[] indent = Utils.repeat(state.getIndent(), Math.toIntExact(depth));
         final ByteList spaceBefore = state.getSpaceBefore();
         final ByteList space = state.getSpace();
 
@@ -618,7 +618,7 @@ public final class Generator {
             processEntry(context, session, buffer, entry, firstPair, objectNl, indent, spaceBefore, space);
             firstPair = false;
         }
-        int oldDepth = state.decreaseDepth();
+        long oldDepth = state.decreaseDepth();
         if (!firstPair && !objectNl.isEmpty()) {
             buffer.write(objectNLBytes);
             Utils.repeatWrite(buffer, state.getIndent(), oldDepth);
@@ -839,7 +839,7 @@ public final class Generator {
             }
             throw Utils.buildGeneratorError(context, object, object + " not allowed in JSON").toThrowable();
         } else if (object.respondsTo("to_json")) {
-            int depth = state.depth;
+            long depth = state.depth;
             IRubyObject result;
             try {
                 result = object.callMethod(context, "to_json", state);

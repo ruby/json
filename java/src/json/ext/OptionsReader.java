@@ -92,6 +92,13 @@ final class OptionsReader {
         return RubyNumeric.fix2int(value);
     }
 
+    long getLong(String key, long defaultValue) {
+        IRubyObject value = get(key);
+        if (value == null) return defaultValue;
+        if (!value.isTrue()) return 0;
+        return RubyNumeric.num2long(value);
+    }
+
     /**
      * Reads the setting from the options hash. If no entry is set for this
      * key or if it evaluates to <code>false</code>, returns null; attempts to

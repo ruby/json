@@ -44,7 +44,7 @@ import static org.jruby.util.ConvertDouble.DoubleConverter;
  */
 public class Parser extends RubyObject {
     private final RuntimeInfo info;
-    private int maxNesting;
+    private long maxNesting;
     private boolean allowNaN;
     private boolean allowTrailingComma;
     private boolean allowComments;
@@ -104,7 +104,10 @@ public class Parser extends RubyObject {
         Ruby runtime = context.runtime;
 
         OptionsReader opts   = new OptionsReader(context, options);
-        this.maxNesting      = opts.getInt("max_nesting", DEFAULT_MAX_NESTING);
+        this.maxNesting      = opts.getLong("max_nesting", DEFAULT_MAX_NESTING);
+        if (maxNesting < 0) {
+            throw runtime.newArgumentError("max_nesting must be >= 0 (got: " + maxNesting + ")");
+        }
         this.allowNaN        = opts.getBool("allow_nan", false);
         this.allowComments = opts.getBool("allow_comments", false);
         this.allowControlCharacters = opts.getBool("allow_control_characters", false);
@@ -266,7 +269,7 @@ public class Parser extends RubyObject {
 
         // Integer value accumulated by the most recent scanDigits() call.
         private long digitsValue;
-        private int currentNesting = 0;
+        private long currentNesting = 0;
 
         private int inArray = 0;
 

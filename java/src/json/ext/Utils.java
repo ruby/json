@@ -96,12 +96,12 @@ final class Utils {
         return result;
     }
 
-    static void repeatWrite(OutputStream out, ByteList a, int n) throws IOException {
+    static void repeatWrite(OutputStream out, ByteList a, long n) throws IOException {
         byte[] bytes = a.unsafeBytes();
         int begin = a.begin();
         int length = a.length();
 
-        for (int i = 0; i < n; i++) {
+        for (long i = 0; i < n; i++) {
             out.write(bytes, begin, length);
         }
     }

@@ -72,7 +72,7 @@ public class GeneratorState extends RubyObject {
      * The maximum level of nesting of structures allowed.
      * <code>0</code> means disabled.
      */
-    private int maxNesting = DEFAULT_MAX_NESTING;
+    private long maxNesting = DEFAULT_MAX_NESTING;
     static final int DEFAULT_MAX_NESTING = 100;
     /**
      * Whether special float values (<code>NaN</code>, <code>Infinity</code>,
@@ -104,7 +104,7 @@ public class GeneratorState extends RubyObject {
      * The initial buffer length of this state. (This isn't really used on all
      * non-C implementations.)
      */
-    private int bufferInitialLength = DEFAULT_BUFFER_INITIAL_LENGTH;
+    private long bufferInitialLength = DEFAULT_BUFFER_INITIAL_LENGTH;
     static final int DEFAULT_BUFFER_INITIAL_LENGTH = 1024;
 
     /**
@@ -119,7 +119,7 @@ public class GeneratorState extends RubyObject {
     /**
      * The current depth (inside a #to_json call)
      */
-    protected int depth = 0;
+    protected long depth = 0;
 
     static final ObjectAllocator ALLOCATOR = GeneratorState::new;
 
@@ -402,9 +402,13 @@ public class GeneratorState extends RubyObject {
     }
 
     @JRubyMethod(name="max_nesting=")
-    public IRubyObject max_nesting_set(IRubyObject max_nesting) {
+    public IRubyObject max_nesting_set(ThreadContext context, IRubyObject max_nesting) {
         checkFrozen();
-        maxNesting = RubyNumeric.fix2int(max_nesting);
+        long value = RubyNumeric.num2long(max_nesting);
+        if (value < 0) {
+            throw context.runtime.newArgumentError("max_nesting must be >= 0 (got: " + value + ")");
+        }
+        maxNesting = value;
         return max_nesting;
     }
 
@@ -494,7 +498,7 @@ public class GeneratorState extends RubyObject {
     @JRubyMethod(name="buffer_initial_length=")
     public IRubyObject buffer_initial_length_set(IRubyObject buffer_initial_length) {
         checkFrozen();
-        int newLength = RubyNumeric.fix2int(buffer_initial_length);
+        long newLength = RubyNumeric.num2long(buffer_initial_length);
         if (newLength > 0) bufferInitialLength = newLength;
         return buffer_initial_length;
     }
@@ -543,7 +547,7 @@ public class GeneratorState extends RubyObject {
         }
     }
 
-    public int getDepth() {
+    public long getDepth() {
         return depth;
     }
 
@@ -555,10 +559,7 @@ public class GeneratorState extends RubyObject {
     @JRubyMethod(name="depth=")
     public IRubyObject depth_set(ThreadContext context, IRubyObject vDepth) {
         checkFrozen();
-        depth = RubyNumeric.fix2int(vDepth);
-        if (depth < 0) {
-            throw context.runtime.newArgumentError("depth must be >= 0 (got: " + depth + ")");
-        }
+        depth = checkDepth(context, RubyNumeric.num2long(vDepth));
         return vDepth;
     }
 
@@ -603,17 +604,17 @@ public class GeneratorState extends RubyObject {
 
         if (opts.hasKey("as_json")) this.asJSON = opts.getProc("as_json");
 
-        maxNesting = opts.getInt("max_nesting", maxNesting);
+        maxNesting = opts.getLong("max_nesting", maxNesting);
+        if (maxNesting < 0) {
+            throw context.runtime.newArgumentError("max_nesting must be >= 0 (got: " + maxNesting + ")");
+        }
         allowNaN   = opts.getBool("allow_nan",  allowNaN);
         asciiOnly  = opts.getBool("ascii_only", asciiOnly);
         scriptSafe = opts.getBool("script_safe", scriptSafe);
         strict = opts.getBool("strict", strict);
-        bufferInitialLength = opts.getInt("buffer_initial_length", bufferInitialLength);
+        bufferInitialLength = opts.getLong("buffer_initial_length", bufferInitialLength);
 
-        depth = opts.getInt("depth", depth);
-        if (depth < 0) {
-            throw context.runtime.newArgumentError("depth must be >= 0 (got: " + depth + ")");
-        }
+        depth = checkDepth(context, opts.getLong("depth", depth));
         this.allowDuplicateKey = opts.getBool("allow_duplicate_key", allowDuplicateKey);
 
         if (opts.hasKey("sort_keys")) sortKeys = normalizeSortKeys(context, opts.get("sort_keys"));
@@ -681,12 +682,22 @@ public class GeneratorState extends RubyObject {
         return copy;
     }
 
-    public int increaseDepth(ThreadContext context) {
+    private static long checkDepth(ThreadContext context, long depth) {
+        if (depth < 0) {
+            throw context.runtime.newArgumentError("depth must be >= 0 (got: " + depth + ")");
+        }
+        if (depth > Integer.MAX_VALUE) {
+            throw context.runtime.newArgumentError("depth is too large (got: " + depth + ")");
+        }
+        return depth;
+    }
+
+    public long increaseDepth(ThreadContext context) {
         checkMaxNesting(context);
         return ++depth;
     }
 
-    public int decreaseDepth() {
+    public long decreaseDepth() {
         return --depth;
     }
 
