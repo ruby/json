@@ -3,6 +3,11 @@
 ### Unreleased
 
 * Properly raise `JSON::GeneratorError` instead of `NoMethodError` when encountering duplicate keys in rfc8785 mode.
+* Fix `JSON.generate` emitting the `indent` string when `object_nl` and `array_nl` are empty.
+* Fix `JSON::GeneratorError#detailed_message` raising `Encoding::CompatibilityError` in some cases.
+* Fix `JSON::State#max_nesting` returning incorrect values for very large integers.
+* Fix a few ways to mutate a frozen `JSON::State`.
+* Raise `ArgumentError` for negative `max_nesting`.
 
 ### 2026-11-24 (3.2.0)
 
