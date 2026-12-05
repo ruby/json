@@ -203,7 +203,15 @@ module JSON
 
         # This integer returns the maximum level of data structure nesting in
         # the generated JSON, max_nesting = 0 if no maximum is checked.
-        attr_accessor :max_nesting
+        attr_reader :max_nesting
+
+        def max_nesting=(max_nesting)
+          max_nesting ||= 0
+          if max_nesting.negative?
+            raise ArgumentError, "max_nesting must be >= 0 (got #{max_nesting})"
+          end
+          @max_nesting = max_nesting
+        end
 
         # If this attribute is set to true, forward slashes will be escaped in
         # all json strings.
@@ -350,6 +358,10 @@ module JSON
 
           if max_nesting && !(Integer === max_nesting)
             raise TypeError, ":max_nesting must be `false` or an Integer, got: #{max_nesting.class}"
+          end
+
+          if max_nesting && max_nesting.negative?
+            raise ArgumentError, "max_nesting must be >= 0 (got #{max_nesting})"
           end
 
           @indent = indent || ''
