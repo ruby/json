@@ -89,8 +89,8 @@ public class GeneratorState extends RubyObject {
     private boolean asciiOnly = DEFAULT_ASCII_ONLY;
     static final boolean DEFAULT_ASCII_ONLY = false;
     /**
-     * If set to <code>true</code> the forward slash will be escaped in
-     * json output.
+     * If set to <code>true</code> script tags and HTML comments will be
+     * escaped in json output.
      */
     private boolean scriptSafe = DEFAULT_SCRIPT_SAFE;
     static final boolean DEFAULT_SCRIPT_SAFE = false;
@@ -416,7 +416,7 @@ public class GeneratorState extends RubyObject {
     }
 
     /**
-     * Returns true if forward slashes are escaped in the json output.
+     * Returns true if script tags and HTML comments are escaped in the json output.
      */
     public boolean scriptSafe() {
         return scriptSafe;
