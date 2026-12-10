@@ -812,9 +812,18 @@ class JSONParserTest < Test::Unit::TestCase
   end
 
   def test_freeze_custom_container_before_on_load
-    object_class = Class.new(Hash) { undef_method :freeze }
+    frozen_objects = []
+    object_class = Class.new(Hash) do
+      define_method(:freeze) do
+        frozen_objects << self
+        super()
+        nil
+      end
+    end
     replacement = []
     on_load = ->(value) do
+      assert_instance_of object_class, value
+      assert_same frozen_objects.first, value
       assert_predicate value, :frozen?
       replacement
     end

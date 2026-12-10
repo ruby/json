@@ -14,12 +14,11 @@ module JSON
       private
 
       def object_class_proc(object_class, on_load)
-        freeze_object = Kernel.instance_method(:freeze)
         ->(obj) do
           if Hash === obj
             object = object_class.new
             obj.each { |k, v| object[k] = v }
-            freeze_object.bind_call(object) if obj.frozen?
+            object.freeze if obj.frozen?
             obj = object
           end
           on_load.nil? ? obj : on_load.call(obj)
@@ -27,12 +26,11 @@ module JSON
       end
 
       def array_class_proc(array_class, on_load)
-        freeze_object = Kernel.instance_method(:freeze)
         ->(obj) do
           if Array === obj
             array = array_class.new
             obj.each { |v| array << v }
-            freeze_object.bind_call(array) if obj.frozen?
+            array.freeze if obj.frozen?
             obj = array
           end
           on_load.nil? ? obj : on_load.call(obj)
