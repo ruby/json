@@ -2,6 +2,10 @@
 
 ### Unreleased
 
+### 2026-12-11 (3.3.0)
+
+* The `freeze` parsing option now also apply to object and arrays when `object_class` or `array_class` option is used.
+* `JSON.dump` now prioritize calling `#write` over `#to_io` to work properly with `GZipWriter` and such.
 * Properly raise `JSON::GeneratorError` instead of `NoMethodError` when encountering duplicate keys in rfc8785 mode.
 * Fix `JSON.generate` emitting the `indent` string when `object_nl` and `array_nl` are empty.
 * Fix `JSON::GeneratorError#detailed_message` raising `Encoding::CompatibilityError` in some cases.
