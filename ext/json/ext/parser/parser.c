@@ -1164,6 +1164,33 @@ NOINLINE(static) VALUE json_decode_large_float(const char *start, rb_len_t len)
     return json_decode_large_number(start, len, json_decode_dnum);
 }
 
+static inline bool json_is_zero_mantissa(uint64_t mantissa, ssize_t mantissa_digits, bool negative, const char *start, const char *end)
+{
+    if (RB_LIKELY(mantissa != 0)) {
+        return false;
+    }
+
+    if (RB_LIKELY(mantissa_digits <= MAX_FAST_INTEGER_SIZE)) {
+        return true;
+    }
+
+    // With > 19 digits, uint64_t accumulation may have wrapped around to 0
+    // (e.g. 2^64 = 18446744073709551616). Verify the mantissa is actually all zeros.
+    const char *p = start + negative;
+    if (*p != '0') {
+        return false;
+    }
+    for (p++; p < end; p++) {
+        if (*p == 'e' || *p == 'E') {
+            break;
+        }
+        if (*p != '0' && *p != '.') {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Ruby JSON optimized float decoder using vendored Ryu algorithm
  * Accepts pre-extracted mantissa and exponent from first-pass validation
  */
@@ -1173,6 +1200,10 @@ static inline VALUE json_decode_float(JSON_ParserConfig *config, uint64_t mantis
     if (RB_UNLIKELY(config->decimal_class)) {
         VALUE text = rb_str_new(start, end - start);
         return rb_funcallv(config->decimal_class, config->decimal_method_id, 1, &text);
+    }
+
+    if (RB_UNLIKELY(json_is_zero_mantissa(mantissa, mantissa_digits, negative, start, end))) {
+        return rb_float_new(negative ? -0.0 : 0.0);
     }
 
     if (RB_UNLIKELY(exponent >= (int64_t)INT32_MAX)) {
@@ -1512,10 +1543,15 @@ static inline VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig
             state->cursor++;
         }
 
+        const char *exponent_start = state->cursor;
+        while (peek(state) == '0') {
+            state->cursor++;
+        }
+
         uint64_t abs_exponent = 0;
         ssize_t exponent_digits = json_parse_digits(state, &abs_exponent);
 
-        if (RB_UNLIKELY(!exponent_digits)) {
+        if (RB_UNLIKELY(state->cursor == exponent_start)) {
             return Qundef;
         }
 
