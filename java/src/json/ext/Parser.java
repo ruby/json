@@ -633,9 +633,14 @@ public class Parser extends RubyObject {
                 boolean negative_exponent = c == '-';
                 if (negative_exponent || c == '+') advance();
 
+                int exponent_start = cursor;
+                while (peek() == '0') {
+                    cursor++;
+                }
+
                 int exponent_digits = parseDigits(0);
                 long abs_exponent = digitsValue;
-                if (exponent_digits == 0) {
+                if (cursor == exponent_start) {
                     throw unexpectedToken(numberStart, end);
                 }
 
@@ -659,8 +664,27 @@ public class Parser extends RubyObject {
            return decodeFloat(context, mantissa, mantissaDigits, exponent, negative, numberStart);
         }
 
+        private boolean isZeroMantissa(long mantissa, int mantissa_digits, boolean negative, int start) {
+            if (mantissa != 0) return false;
+            if (mantissa_digits <= 19) return true;
+
+            // With > 19 digits, 64-bit accumulation may have wrapped around to 0
+            // (e.g. 2^64 = 18446744073709551616). Verify the mantissa is actually all zeros.
+            int p = start + (negative ? 1 : 0);
+            if (data[p] != '0') return false;
+            for (p++; p < cursor; p++) {
+                byte b = data[p];
+                if (b == 'e' || b == 'E') break;
+                if (b != '0' && b != '.') return false;
+            }
+            return true;
+        }
+
         IRubyObject decodeFloat(ThreadContext context, long mantissa, int mantissa_digits, long exponent, boolean negative, int start) {
             if (config.decimalClass != null) return config.decimalFactory.apply(context, absSubSequence(start, cursor));
+            if (isZeroMantissa(mantissa, mantissa_digits, negative, start)) {
+                return RubyFloat.newFloat(context.runtime, negative ? -0.0 : 0.0);
+            }
             if (exponent >= Integer.MAX_VALUE) return getConstant(negative ? CONST_MINUS_INFINITY : CONST_INFINITY);
             if (exponent <= Integer.MIN_VALUE) return RubyFloat.newFloat(context.runtime, negative ? -0.0 : 0.0);
 
