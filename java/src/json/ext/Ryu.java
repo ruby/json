@@ -717,7 +717,7 @@ public class Ryu {
         if (m10 == 0 || m10digits + e10 <= -324) return signedM ? -0.0 : 0.0;
 
         // Overflow to infinity
-        if (m10digits + e10 >= 310) return Double.POSITIVE_INFINITY;
+        if (m10digits + e10 >= 310) return signedM ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
 
         // Convert decimal to binary: m10 * 10^e10 = m2 * 2^e2
         int e2;
@@ -744,7 +744,7 @@ public class Ryu {
 
         if (ieee_e2 > 0x7fe) {
             // Overflow to infinity
-            return int64Bits2Double((signedML << 63) | 0x7ff0000000000000L);
+            return int64Bits2Double(((long) signedML << 63) | 0x7ff0000000000000L);
         }
 
         // Compute shift amount for rounding
