@@ -633,9 +633,12 @@ public class Parser extends RubyObject {
                 boolean negative_exponent = c == '-';
                 if (negative_exponent || c == '+') advance();
 
+                int exponent_start = cursor;
+                while (peek() == '0') cursor++;
+
                 int exponent_digits = parseDigits(0);
                 long abs_exponent = digitsValue;
-                if (exponent_digits == 0) {
+                if (cursor == exponent_start) {
                     throw unexpectedToken(numberStart, end);
                 }
 
@@ -661,7 +664,11 @@ public class Parser extends RubyObject {
 
         IRubyObject decodeFloat(ThreadContext context, long mantissa, int mantissa_digits, long exponent, boolean negative, int start) {
             if (config.decimalClass != null) return config.decimalFactory.apply(context, absSubSequence(start, cursor));
-            if (exponent >= Integer.MAX_VALUE) return getConstant(negative ? CONST_MINUS_INFINITY : CONST_INFINITY);
+            if (exponent >= Integer.MAX_VALUE) {
+                // Either an actual zero, or a mantissa that wrapped around 64 bits.
+                if (mantissa == 0) return RubyFloat.newFloat(context.runtime, Double.parseDouble(new String(data, start, cursor - start)));
+                return getConstant(negative ? CONST_MINUS_INFINITY : CONST_INFINITY);
+            }
             if (exponent <= Integer.MIN_VALUE) return RubyFloat.newFloat(context.runtime, negative ? -0.0 : 0.0);
 
             // Ryu has rounding issues with subnormals around 1e-310 (< 2.225e-308)
