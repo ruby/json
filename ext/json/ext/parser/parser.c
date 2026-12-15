@@ -1730,6 +1730,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
                 const char next = peek(state);
                 if (next == ']') {
+                    // Note: Yes nesting wasn't checked, it's a deliberate small performance
+                    // optimization. `max_nesting` is meant to protect against resource
+                    // exhaustion, not enforcing a precise depth.
                     state->cursor++;
                     value = json_decode_array(state, config, 0);
                     break;
@@ -1759,6 +1762,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                 json_eat_whitespace_resume_at(state, config, true, value_start);
 
                 if (peek(state) == '}') {
+                    // Note: Yes nesting wasn't checked, it's a deliberate small performance
+                    // optimization. `max_nesting` is meant to protect against resource
+                    // exhaustion, not enforcing a precise depth.
                     state->cursor++;
                     value = json_decode_object(state, config, 0);
                     break;
