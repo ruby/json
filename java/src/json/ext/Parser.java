@@ -642,7 +642,7 @@ public class Parser extends RubyObject {
                     throw unexpectedToken(numberStart, end);
                 }
 
-                if (exponent_digits >= 20 || Long.compareUnsigned(abs_exponent, Long.MAX_VALUE) > 0) {
+                if (exponent_digits >= 11 || Long.compareUnsigned(abs_exponent, Integer.MAX_VALUE) > 0) {
                     exponent = negative_exponent ? Integer.MIN_VALUE : Integer.MAX_VALUE;
                 } else {
                     exponent = negative_exponent ? -abs_exponent : abs_exponent;

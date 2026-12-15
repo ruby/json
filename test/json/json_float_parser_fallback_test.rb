@@ -179,6 +179,9 @@ class JSONFloatParserFallbackTest < Test::Unit::TestCase
     assert_equal(Float::INFINITY, JSON.parse("1e184467440737095516160"))
     assert_equal 0.0, JSON.parse("1e-18446744073709551615")
     assert_equal 0.0, JSON.parse("1e-9223372036854775809")
+    assert_equal 0.0, JSON.parse("1.00e-9223372036854775807")
+    assert_equal 0.0, JSON.parse("-1.00e-9223372036854775807")
+    assert_equal 0.0, JSON.parse("0.00e2147483648")
   end
 
   def test_zero_mantissa_with_large_exponent

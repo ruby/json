@@ -1528,7 +1528,7 @@ static inline VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig
             return Qundef;
         }
 
-        if (RB_UNLIKELY(exponent_digits >= 20 || abs_exponent > (uint64_t)INT64_MAX)) {
+        if (RB_UNLIKELY(exponent_digits >= 11 || abs_exponent > (uint64_t)INT32_MAX)) {
             exponent = negative_exponent ? INT32_MIN : INT32_MAX;
         } else {
             exponent = negative_exponent ? -(int64_t)abs_exponent : (int64_t)abs_exponent;
