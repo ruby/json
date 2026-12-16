@@ -714,10 +714,11 @@ public class Ryu {
         }
 
         // Fast path: handle zero explicitly (e.g., "0.0", "0e0") or overflow/underflow early
-        if (m10 == 0 || m10digits + e10 <= -324) return signedM ? -0.0 : 0.0;
+        // Sum as long: e10 can be close to Integer.MAX_VALUE, where an int sum wraps around
+        if (m10 == 0 || (long) m10digits + e10 <= -324) return signedM ? -0.0 : 0.0;
 
         // Overflow to infinity
-        if (m10digits + e10 >= 310) return signedM ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+        if ((long) m10digits + e10 >= 310) return signedM ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
 
         // Convert decimal to binary: m10 * 10^e10 = m2 * 2^e2
         int e2;
