@@ -2,6 +2,12 @@
 
 ### Unreleased
 
+### 2026-12-16 (3.3.1)
+
+* Better handle stack overflow in `JSON.generate`.
+* Fix parsing of numbers with a large number of leading zeros in their exponent.
+* Fix parsing of numbers with a large exponent but a zero mantissa.
+
 ### 2026-12-11 (3.3.0)
 
 * The `freeze` parsing option now also apply to object and arrays when `object_class` or `array_class` option is used.
