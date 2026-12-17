@@ -725,6 +725,16 @@ public final class Generator {
                     }
                     if (!(value instanceof RubyString)) {
                         Handler handler = getHandlerFor(context.runtime, value);
+                        if (handler == GENERIC_HANDLER) {
+                            // as_json may have toggled strict: fall back without calling as_json again.
+                            if (state.strict()) {
+                                throw Utils.buildGeneratorError(context, value, value.getMetaClass().getRealClass() + " returned by as_json not allowed in JSON").toThrowable();
+                            }
+                            if (!value.respondsTo("to_json")) {
+                                generateString(context, session, value.asString(), buffer);
+                                return;
+                            }
+                        }
                         handler.generate(context, session, value, buffer);
                         return;
                     }
