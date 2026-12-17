@@ -1514,6 +1514,44 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal '{"1":1,"b":2}', JSON.generate({ 'b' => 2, 1 => 1 }, options.merge(strict: false))
   end
 
+  def test_rfc8785_strict_keys
+    options = { strict: true, rfc8785: true }
+
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ 1 => 'a' }, options) }
+    assert_equal 'Integer not allowed as object key in JSON', error.message
+    assert_equal 1, error.invalid_object
+
+    assert_raise(JSON::GeneratorError) { { 1 => 'a' }.to_json(options) }
+    assert_raise(JSON::GeneratorError) { JSON::State.new(options).generate({ 1 => 'a' }) }
+
+    object = Object.new
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ object => 'a' }, options) }
+    assert_equal 'Object not allowed as object key in JSON', error.message
+    assert_same object, error.invalid_object
+
+    assert_equal '{"a":1,"b":2}', JSON.generate({ b: 2, 'a' => 1 }, options)
+    assert_equal "{\"é\":1}", JSON.generate({ "\u00e9".encode(Encoding::ISO_8859_1) => 1 }, options)
+
+    invalid_utf8 = "\xFF"
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ invalid_utf8 => 1 }, options) }
+    assert_equal 'source sequence is illegal/malformed utf-8', error.message
+    assert_same invalid_utf8, error.invalid_object
+
+    invalid_binary = "\xFF".b
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ invalid_binary => 1 }, options) }
+    assert_equal invalid_binary, error.invalid_object
+
+    assert_raise(JSON::GeneratorError) { JSON.generate({ a: 1, 'a' => 2 }, options) }
+
+    # Non-strict rfc8785 still stringifies keys
+    assert_equal '{"1":"a"}', JSON.generate({ 1 => 'a' }, rfc8785: true)
+    assert_equal '{"1":"a"}', JSON.generate({ 1 => 'a' }, strict: false, rfc8785: true)
+
+    # strict + rfc8785 with as_json converts non-String/Symbol keys
+    as_json = ->(obj, is_key) { is_key ? obj.to_s : obj }
+    assert_equal '{"0":"b","1":"a"}', JSON.generate({ 1 => 'a', '0' => 'b' }, options.merge(as_json: as_json))
+  end
+
   def test_rfc8785_key_order_with_default_external_encoding
     # https://www.rfc-editor.org/rfc/rfc8785.html#section-3.2.3
     hash = { "\u20ac" => 1, "\r" => 2, "\ufb33" => 3, '1' => 4,

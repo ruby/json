@@ -112,6 +112,27 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal [["\xFF", true]], calls
   end
 
+  def test_json_coder_rfc8785_strict_keys
+    coder = JSON::Coder.new(rfc8785: true)
+
+    object = Object.new
+    error = assert_raise(JSON::GeneratorError) { coder.dump(object => 'a') }
+    assert_equal 'Object not allowed as object key in JSON', error.message
+    assert_same object, error.invalid_object
+
+    error = assert_raise(JSON::GeneratorError) { coder.dump(1 => 'a') }
+    assert_equal 'Integer not allowed as object key in JSON', error.message
+    assert_equal 1, error.invalid_object
+
+    assert_equal '{"a":1,"b":2}', coder.dump(b: 2, 'a' => 1)
+    assert_equal "{\"é\":1}", coder.dump("\u00e9".encode(Encoding::ISO_8859_1) => 1)
+
+    invalid_utf8 = "\xFF"
+    error = assert_raise(JSON::GeneratorError) { coder.dump(invalid_utf8 => 1) }
+    assert_equal 'source sequence is illegal/malformed utf-8', error.message
+    assert_same invalid_utf8, error.invalid_object
+  end
+
   def test_json_coder_options
     coder = JSON::Coder.new(array_nl: "\n") do |object|
       42
