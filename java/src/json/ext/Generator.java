@@ -592,8 +592,9 @@ public final class Generator {
         }
 
         if (state.rfc8785()) {
-            IRubyObject asJSON = state.strict() ? state.as_json_get(context) : context.nil;
-            object = (RubyHash)Helpers.invoke(context, GeneratorState.rfc8785SortKeysProc, "call", object, asJSON);
+            IRubyObject strict = state.strict_get(context);
+            IRubyObject asJSON = state.as_json_get(context);
+            object = (RubyHash)Helpers.invoke(context, GeneratorState.rfc8785SortKeysProc, "call", object, strict, asJSON);
         } else if (state.getSortKeysProc() != null) {
             object = (RubyHash)Helpers.invoke(context, state.getSortKeysProc(), "call", object);
         }
