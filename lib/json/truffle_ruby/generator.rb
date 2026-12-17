@@ -97,6 +97,7 @@ module JSON
       end
 
       def self.valid_encoding?(string) # :nodoc:
+        return true if ::String === string && string.ascii_only?
         return false unless string.encoding == ::Encoding::UTF_8 || string.encoding == ::Encoding::US_ASCII
         string.is_a?(Symbol) || string.valid_encoding?
       end
@@ -668,7 +669,12 @@ module JSON
 
               if state.strict?
                 if state.as_json && (!Generator.native_key?(key) || !Generator.valid_encoding?(key))
+                  original_key = key
                   key = state.as_json.call(key, true)
+
+                  if !key.equal?(original_key) && Generator.native_key?(key) && !Generator.valid_encoding?(key)
+                    raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
+                  end
                 end
 
                 unless Generator.native_key?(key)
@@ -676,7 +682,15 @@ module JSON
                 end
 
                 unless Generator.valid_encoding?(key)
-                  raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
+                  if key.encoding == ::Encoding::UTF_8
+                    raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
+                  end
+                  # convert it like String#to_json does, without calling as_json again
+                  begin
+                    key = key.to_s.encode(::Encoding::UTF_8)
+                  rescue ::EncodingError => error
+                    raise GeneratorError.new(error.message, key)
+                  end
                 end
               end
 

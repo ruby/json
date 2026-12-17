@@ -64,6 +64,16 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal "Integer not allowed as object key in JSON", error.message
   end
 
+  def test_json_coder_ascii_only_binary_key
+    coder = JSON::Coder.new { |obj| obj.to_s.upcase }
+    assert_equal '{"abc":"def"}', coder.dump({ "abc".b => "def".b })
+  end
+
+  def test_json_coder_returning_same_non_utf8_key
+    coder = JSON::Coder.new { |obj| obj }
+    assert_equal '{"é":1}', coder.dump({ "\u00e9".encode(Encoding::ISO_8859_1) => 1 })
+  end
+
   def test_json_coder_rfc8785_converted_keys
     time = Time.utc(1999)
     calls = []

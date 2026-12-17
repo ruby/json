@@ -85,6 +85,12 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal '{"hello":"world"}', dump({ hello: :world }, strict: true)
   end
 
+  def test_dump_strict_non_utf8_keys
+    assert_equal '{"abc":1}', dump({ "abc".b => 1 }, strict: true)
+    assert_equal '{"é":1}', dump({ "\u00e9".encode(Encoding::ISO_8859_1) => 1 }, strict: true)
+    assert_raise(JSON::GeneratorError) { dump({ "\xff".dup.force_encoding(Encoding::US_ASCII) => 1 }, strict: true) }
+  end
+
   def test_dump_deprecated_limit
     io = StringIO.new
     JSON.dump([1], io, 0)
