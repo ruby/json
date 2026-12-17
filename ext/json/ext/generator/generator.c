@@ -71,7 +71,6 @@ static VALUE cState_partial_generate(VALUE self, VALUE obj, generator_func, VALU
 static void generate_json(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_object(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_array(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
-static void generate_json_string(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_null(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_false(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_true(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
@@ -976,12 +975,6 @@ static void raw_generate_json_string(FBuffer *buffer, struct generate_json_data 
     RB_GC_GUARD(str);
 }
 
-static void generate_json_string(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
-{
-    obj = ensure_valid_encoding(data, obj, false, false);
-    raw_generate_json_string(buffer, data, obj);
-}
-
 struct hash_foreach_arg {
     VALUE hash;
     struct generate_json_data *data;
@@ -1182,16 +1175,15 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
     fbuffer_append_char(buffer, ']');
 }
 
-static void generate_json_fallback(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
+static bool generate_call_to_json(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
 {
-    VALUE tmp;
     if (rb_respond_to(obj, i_to_json)) {
-        tmp = json_call_to_json(data, obj);
+        VALUE tmp = json_call_to_json(data, obj);
         Check_Type(tmp, T_STRING);
         fbuffer_append_str(buffer, tmp);
-    } else {
-        generate_json_string(buffer, data, json_to_s(obj));
+        return true;
     }
+    return false;
 }
 
 static void generate_json_null(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
@@ -1303,7 +1295,11 @@ start:
                 goto generate_string;
             }
 
-            generate_json_fallback(buffer, data, obj);
+            if (!generate_call_to_json(buffer, data, obj)) {
+                // Goes through generate_string so as_json is called at most once for the to_s result.
+                obj = json_to_s(obj);
+                goto generate_string;
+            }
         } else {
             goto general;
         }
@@ -1342,7 +1338,10 @@ start:
                     goto generate_string;
                 }
 
-                generate_json_fallback(buffer, data, obj);
+                if (!generate_call_to_json(buffer, data, obj)) {
+                    obj = json_to_s(obj);
+                    goto generate_string;
+                }
                 break;
             case T_FLOAT:
                 if (fallback && klass != rb_cFloat) goto general;
@@ -1363,7 +1362,10 @@ start:
                         raise_generator_error(obj, "%"PRIsVALUE" not allowed in JSON", CLASS_OF(obj));
                     }
                 } else {
-                    generate_json_fallback(buffer, data, obj);
+                    if (!generate_call_to_json(buffer, data, obj)) {
+                        obj = json_to_s(obj);
+                        goto generate_string;
+                    }
                 }
         }
     }

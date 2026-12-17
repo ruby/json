@@ -1308,6 +1308,41 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_raise(TypeError) { JSON.state.new.as_json = as_json }
   end
 
+  def test_as_json_non_string_for_invalid_to_s_when_strict_is_enabled_during_generation
+    state = JSON.state.new(as_json: -> (o, is_key) { 42 })
+    klass = Class.new do
+      undef_method :to_json
+
+      define_method(:to_s) do
+        state.strict = true
+        "\xFF"
+      end
+    end
+
+    assert_equal "42", state.generate(klass.new)
+  end
+
+  def test_as_json_called_once_for_invalid_to_s_when_strict_is_toggled_during_generation
+    state = JSON.state.new
+    calls = 0
+    klass = Class.new do
+      undef_method :to_json
+
+      define_method(:to_s) do
+        state.strict = true
+        "\xFF"
+      end
+    end
+    state.as_json = -> (o, is_key) do
+      calls += 1
+      state.strict = false
+      klass.new
+    end
+
+    assert_raise(JSON::GeneratorError) { state.generate(klass.new) }
+    assert_equal 1, calls
+  end
+
   def test_as_json_nan_does_not_call_to_json
     def (obj = Object.new).to_json(*)
       "null"

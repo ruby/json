@@ -48,6 +48,50 @@ module JSON
         (false == value || true == value || nil == value || String === value || Symbol === value || Array === value || Hash === value || Integer === value || Float === value || Fragment === value)
       end
 
+      def self.string_to_json(original, state, args, as_json_allowed) # :nodoc:
+        string = original
+
+        if as_json_allowed && state.strict? && state.as_json
+          unless valid_encoding?(string)
+            coerced = state.as_json.call(string, false)
+            unless coerced.equal?(string)
+              # as_json is only called once, so a new string that is still
+              # invalid raises instead of calling it again.
+              coerced = coerced.name if coerced.is_a?(::Symbol)
+              unless coerced.is_a?(::String)
+                if state.strict? && !native_type?(coerced)
+                  raise GeneratorError.new("#{coerced.class} returned by #{state.as_json} not allowed in JSON", coerced)
+                elsif coerced.respond_to?(:to_json)
+                  return coerced.to_json(state, *args)
+                else
+                  return string_to_json(String(coerced.to_s), state, args, false)
+                end
+              end
+              unless valid_encoding?(coerced)
+                raise GeneratorError.new("source sequence is illegal/malformed utf-8", original)
+              end
+              string = coerced
+            end
+          end
+        end
+
+        if string.encoding == ::Encoding::UTF_8
+          unless string.valid_encoding?
+            raise GeneratorError.new("source sequence is illegal/malformed utf-8", original)
+          end
+        else
+          string = string.encode(::Encoding::UTF_8)
+        end
+
+        if state.ascii_only?
+          %("#{utf8_to_json_ascii(string, state.script_safe)}")
+        else
+          %("#{utf8_to_json(string, state.script_safe)}")
+        end
+      rescue Encoding::UndefinedConversionError => error
+        raise ::JSON::GeneratorError.new(error.message, original)
+      end
+
       def self.native_key?(key) # :nodoc:
         (Symbol === key || String === key)
       end
@@ -425,8 +469,10 @@ module JSON
           if @indent.empty? and @space.empty? and @space_before.empty? and @object_nl.empty? and @array_nl.empty? and
               !@ascii_only and !@script_safe and @max_nesting == 0 and (!@strict || Symbol === obj) and !@sort_keys
             result = generate_json(obj, ''.dup)
-          else
+          elsif obj.respond_to?(:to_json)
             result = obj.to_json(self)
+          else
+            result = Generator.string_to_json(String(obj.to_s), self, nil, true)
           end
 
           JSON::TruffleRuby::Generator.valid_utf8?(result) or raise GeneratorError.new(
@@ -509,7 +555,11 @@ module JSON
             end
           else
             # Note: Float is handled this way since Float#to_s is slow anyway
-            buf << obj.to_json(self)
+            if obj.respond_to?(:to_json)
+              buf << obj.to_json(self)
+            else
+              buf << Generator.string_to_json(String(obj.to_s), self, nil, true)
+            end
           end
         end
 
@@ -792,42 +842,7 @@ module JSON
           # returns a JSON string encoded with UTF16 big endian characters as
           # \u????.
           def to_json(state = nil, *args)
-            state = State.from_state(state)
-            string = self
-
-            if state.strict? && state.as_json
-              unless Generator.valid_encoding?(string)
-                coerced = state.as_json.call(string, false)
-                unless coerced.equal?(string)
-                  # as_json is only called once, so a new string that is still
-                  # invalid raises instead of calling it again.
-                  coerced = coerced.name if coerced.is_a?(::Symbol)
-                  unless coerced.is_a?(::String)
-                    return coerced.to_json(state, *args)
-                  end
-                  unless Generator.valid_encoding?(coerced)
-                    raise GeneratorError.new("source sequence is illegal/malformed utf-8", self)
-                  end
-                  string = coerced
-                end
-              end
-            end
-
-            if string.encoding == ::Encoding::UTF_8
-              unless string.valid_encoding?
-                raise GeneratorError.new("source sequence is illegal/malformed utf-8", self)
-              end
-            else
-              string = string.encode(::Encoding::UTF_8)
-            end
-
-            if state.ascii_only?
-              %("#{JSON::TruffleRuby::Generator.utf8_to_json_ascii(string, state.script_safe)}")
-            else
-              %("#{JSON::TruffleRuby::Generator.utf8_to_json(string, state.script_safe)}")
-            end
-          rescue Encoding::UndefinedConversionError => error
-            raise ::JSON::GeneratorError.new(error.message, self)
+            Generator.string_to_json(self, State.from_state(state), args, true)
           end
         end
 
