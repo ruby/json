@@ -459,7 +459,7 @@ module JSON
               if first
                 if ::String == k.class || ::Symbol == k.class
                   key_type = k.class
-                else
+                elsif !@allow_duplicate_key
                   JSON.send(:on_mixed_keys_hash, obj)
                 end
               else
@@ -604,7 +604,7 @@ module JSON
               if first
                 if ::String == key.class || ::Symbol == key.class
                   key_type = key.class
-                else
+                elsif !state.allow_duplicate_key?
                   JSON.send(:on_mixed_keys_hash, hash)
                 end
               else

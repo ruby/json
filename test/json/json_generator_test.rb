@@ -1369,6 +1369,10 @@ class JSONGeneratorTest < Test::Unit::TestCase
   def test_generate_duplicate_keys_allowed
     hash = { foo: 1, "foo" => 2 }
     assert_equal %({"foo":1,"foo":2}), JSON.generate(hash, allow_duplicate_key: true)
+
+    hash = { 1 => 1, "1" => 2 }
+    assert_equal %({"1":1,"1":2}), JSON.generate(hash, allow_duplicate_key: true)
+    assert_equal %({"1":1,"1":2}), JSON.generate(hash, allow_duplicate_key: true, max_nesting: false)
   end
 
   def test_generate_duplicate_keys_disallowed
