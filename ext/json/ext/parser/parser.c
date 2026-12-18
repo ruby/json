@@ -2304,6 +2304,9 @@ static void JSON_ResumableParser_free(void *ptr)
     JSON_ResumableParser *parser = (JSON_ResumableParser *)ptr;
     rvalue_stack_free_buffer(&parser->value_stack);
     json_frame_stack_free_buffer(&parser->frames);
+#ifndef HAVE_RUBY_TYPED_EMBEDDABLE
+    JSON_SIZED_FREE(parser);
+#endif
 }
 
 static size_t JSON_ResumableParser_memsize(const void *ptr)
