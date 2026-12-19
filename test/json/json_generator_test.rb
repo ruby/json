@@ -1481,6 +1481,66 @@ class JSONGeneratorTest < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_fallback_is_escaped
+    klass = Class.new do
+      undef_method :to_json
+
+      def to_s
+        "a\"b\\c\n"
+      end
+    end
+
+    assert_equal '"a\"b\\\\c\n"', JSON.generate(klass.new)
+    assert_equal '["a\"b\\\\c\n"]', JSON.generate([klass.new])
+    assert_equal '{"k":"a\"b\\\\c\n"}', JSON.generate({ "k" => klass.new })
+    assert_equal "[\n  \"a\\\"b\\\\c\\n\"\n]", JSON.pretty_generate([klass.new])
+  end
+
+  def test_to_s_fallback_is_transcoded
+    klass = Class.new do
+      undef_method :to_json
+
+      def to_s
+        "\xE9".dup.force_encoding(Encoding::ISO_8859_1)
+      end
+    end
+
+    assert_equal '"é"', JSON.generate(klass.new)
+    assert_equal '["é"]', JSON.generate([klass.new])
+    assert_equal '{"k":"é"}', JSON.generate({ "k" => klass.new })
+    assert_equal '["\u00e9"]', JSON.generate([klass.new], ascii_only: true)
+  end
+
+  def test_strict_without_to_json
+    klass = Class.new do
+      undef_method :to_json
+
+      def to_s
+        "x"
+      end
+    end
+
+    assert_raise(JSON::GeneratorError) { JSON.generate(klass.new, strict: true) }
+    assert_equal '"aj"', JSON.generate(klass.new, strict: true, as_json: -> (o, is_key) { "aj" })
+    assert_equal '["aj"]', JSON.generate([klass.new], strict: true, as_json: -> (o, is_key) { "aj" })
+  end
+
+  def test_as_json_for_invalid_to_s_when_strict_is_enabled_during_nested_generation
+    state = JSON.state.new(as_json: -> (o, is_key) { "fixed" })
+    klass = Class.new do
+      undef_method :to_json
+
+      define_method(:to_s) do
+        state.strict = true
+        "\xFF"
+      end
+    end
+
+    assert_equal '["fixed"]', state.generate([klass.new])
+    state.strict = false
+    assert_equal '{"k":"fixed"}', state.generate({ "k" => klass.new })
+  end
+
   # The case when the State is frozen is tested in JSONCoderTest#test_nesting_recovery
   def test_nesting_recovery
     state = JSON::State.new

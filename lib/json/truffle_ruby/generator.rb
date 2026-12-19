@@ -469,10 +469,8 @@ module JSON
           if @indent.empty? and @space.empty? and @space_before.empty? and @object_nl.empty? and @array_nl.empty? and
               !@ascii_only and !@script_safe and @max_nesting == 0 and (!@strict || Symbol === obj) and !@sort_keys
             result = generate_json(obj, ''.dup)
-          elsif obj.respond_to?(:to_json)
-            result = obj.to_json(self)
           else
-            result = Generator.string_to_json(String(obj.to_s), self, nil, true)
+            result = generate_fallback(obj)
           end
 
           JSON::TruffleRuby::Generator.valid_utf8?(result) or raise GeneratorError.new(
@@ -555,11 +553,17 @@ module JSON
             end
           else
             # Note: Float is handled this way since Float#to_s is slow anyway
-            if obj.respond_to?(:to_json)
-              buf << obj.to_json(self)
-            else
-              buf << Generator.string_to_json(String(obj.to_s), self, nil, true)
-            end
+            buf << generate_fallback(obj)
+          end
+        end
+
+        private def generate_fallback(obj)
+          if obj.respond_to?(:to_json)
+            obj.to_json(self)
+          elsif @strict
+            GeneratorMethods::Object.instance_method(:to_json).bind_call(obj, self)
+          else
+            Generator.string_to_json(String(obj.to_s), self, nil, true)
           end
         end
 
@@ -703,7 +707,7 @@ module JSON
                 result << value.to_json(state)
                 state.depth = depth
               else
-                result << %{"#{String(value)}"}
+                result << Generator.string_to_json(String(value.to_s), state, nil, true)
               end
               first = false
             }
@@ -770,7 +774,7 @@ module JSON
                 result << value.to_json(state)
                 state.depth = depth
               else
-                result << %{"#{String(value)}"}
+                result << Generator.string_to_json(String(value.to_s), state, nil, true)
               end
               first = false
             }
