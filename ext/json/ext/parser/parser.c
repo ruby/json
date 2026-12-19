@@ -399,7 +399,7 @@ typedef struct json_frame_struct {
     enum json_frame_type type;
     enum json_frame_phase phase;
     size_t value_stack_head;    // rvalue_stack->head when this container opened
-    size_t start_offset; // object frames only (the '{'); NULL otherwise
+    size_t start_offset; // object frames only (non-resumable, the '{'); 0 otherwise
 } json_frame;
 
 typedef struct json_frame_stack_struct {
@@ -1782,7 +1782,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     .type = JSON_FRAME_OBJECT,
                     .phase = JSON_PHASE_OBJECT_KEY,
                     .value_stack_head = state->value_stack->head,
-                    .start_offset = value_start - state->start,
+                    .start_offset = resumable ? 0 : value_start - state->start,
                 });
                 state->current_nesting++;
                 goto JSON_PHASE_OBJECT_KEY;
@@ -1945,11 +1945,22 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
             state->cursor++;
             size_t count = json_frame_entry_count(frame, state->value_stack);
 
-            // Temporary rewind cursor in case an error is raised
-            const char *final_cursor = state->cursor;
-            state->cursor = state->start + frame->start_offset;
-            VALUE object = json_decode_object(state, config, count);
-            state->cursor = final_cursor;
+            VALUE object;
+            if (resumable) {
+                // Line and column are not reported in resumable mode, and
+                // frame->start_offset is only valid for a single fixed buffer.
+                // Rewinding here would move the cursor to an unrelated or
+                // out-of-bounds offset across chunk replacements/compactions,
+                // or backwards past initial_cursor, corrupting parsed_bytes
+                // and rest if json_decode_object raises on a duplicate key.
+                object = json_decode_object(state, config, count);
+            } else {
+                // Temporary rewind cursor in case an error is raised
+                const char *final_cursor = state->cursor;
+                state->cursor = state->start + frame->start_offset;
+                object = json_decode_object(state, config, count);
+                state->cursor = final_cursor;
+            }
 
             // Update nesting and pop the closed frame only after json_decode_object
             // succeeds (it can raise on duplicate keys and inspects state for
@@ -2609,6 +2620,7 @@ static VALUE cResumableParser_parse(VALUE self)
         parser->complete = true; // a parse error is considered complete
     }
 
+    JSON_ASSERT(parser->state.cursor >= initial_cursor && parser->state.cursor <= parser->state.end);
     parser->parsed_bytes += parser->state.cursor - initial_cursor;
     parser->incomplete_bytes = parser->complete ? 0 : parser->state.end - parser->state.cursor;
 
