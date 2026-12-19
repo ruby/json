@@ -1741,11 +1741,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     return false;
                 }
 
-                state->current_nesting++;
-                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting < state->current_nesting))) {
-                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting);
+                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting <= state->current_nesting))) {
+                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting + 1);
                 }
-                state->in_array++;
 
                 // Phase stays VALUE: the next iteration reads the first element.
                 frame = json_frame_stack_push(state, (json_frame){
@@ -1753,6 +1751,8 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     .phase = JSON_PHASE_VALUE,
                     .value_stack_head = state->value_stack->head,
                 });
+                state->current_nesting++;
+                state->in_array++;
                 goto JSON_PHASE_VALUE;
             }
 
@@ -1773,9 +1773,8 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     return false;
                 }
 
-                state->current_nesting++;
-                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting < state->current_nesting))) {
-                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting);
+                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting <= state->current_nesting))) {
+                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting + 1);
                 }
 
                 // Phase KEY: the next iteration reads the first key.
@@ -1785,6 +1784,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     .value_stack_head = state->value_stack->head,
                     .start_offset = value_start - state->start,
                 });
+                state->current_nesting++;
                 goto JSON_PHASE_OBJECT_KEY;
             }
 
@@ -1898,13 +1898,17 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
         } else if (next_char == ']') {
             state->cursor++;
             size_t count = json_frame_entry_count(frame, state->value_stack);
+            VALUE array = json_decode_array(state, config, count);
+
+            // Pop the closed frame and update nesting before json_push_value
+            // (which may raise in user on_load) so the frame stack and counters
+            // stay in sync if a resumable parse is resumed after an exception.
             state->current_nesting--;
             state->in_array--;
-
-            json_push_value(state, config, json_decode_array(state, config, count));
             json_frame_stack_pop(state->frames);
             frame = json_frame_stack_peek(state->frames);
 
+            json_push_value(state, config, array);
             json_value_completed(frame);
 
             switch (frame->phase) {
@@ -1939,7 +1943,6 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
             goto JSON_PHASE_OBJECT_KEY;
         } else if (next_char == '}') {
             state->cursor++;
-            state->current_nesting--;
             size_t count = json_frame_entry_count(frame, state->value_stack);
 
             // Temporary rewind cursor in case an error is raised
@@ -1948,9 +1951,14 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
             VALUE object = json_decode_object(state, config, count);
             state->cursor = final_cursor;
 
-            json_push_value(state, config, object);
+            // Update nesting and pop the closed frame only after json_decode_object
+            // succeeds (it can raise on duplicate keys and inspects state for
+            // json_path) and before json_push_value (which may raise in on_load).
+            state->current_nesting--;
             json_frame_stack_pop(state->frames);
             frame = json_frame_stack_peek(state->frames);
+
+            json_push_value(state, config, object);
             json_value_completed(frame);
 
             switch (frame->phase) {
