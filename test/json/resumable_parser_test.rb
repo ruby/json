@@ -660,6 +660,141 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_equal [1], parser.value
   end
 
+  def test_exception_in_on_load_non_empty_containers
+    raised = false
+    parser = new_parser(on_load: ->(o) do
+      if !raised && o.is_a?(Array)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[1][2]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert parser.parse
+    assert_equal [2], parser.value
+
+    raised = false
+    parser = new_parser(on_load: ->(o) do
+      if !raised && o.is_a?(Hash)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '{"a":1}{"b":2}'
+    assert_raise(RuntimeError) { parser.parse }
+    assert parser.parse
+    assert_equal({ "b" => 2 }, parser.value)
+
+    raised = false
+    parser = new_parser(on_load: ->(o) do
+      if !raised && o == [[1]]
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[[1]][2]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert parser.parse
+    assert_equal [2], parser.value
+
+    parser = new_parser(on_load: ->(o) { raise "oops" if o.is_a?(Array); o })
+    parser << '[1]'
+    assert_raise(RuntimeError) { parser.parse }
+    refute_predicate parser, :value?
+    refute_predicate parser, :partial_value?
+    assert_predicate parser, :empty?
+  end
+
+  def test_max_nesting_after_on_load_exception
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Array)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[1]][[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::ParserError) { parser.parse }
+
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Array)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[1][[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::NestingError) { parser.parse }
+
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Hash)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '{"a":1}}[[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::ParserError) { parser.parse }
+
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Hash)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '{"a":1}[[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::NestingError) { parser.parse }
+  end
+
+  def test_duplicate_key_error_does_not_underflow_nesting
+    parser = new_parser
+    parser << '        {"a":1,'
+    refute parser.parse
+    parser << '"a":2}'
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_match(/duplicate key/, error.message)
+    assert_equal "$.a", error.json_path
+
+    parser << '}'
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_match(/duplicate key/, error.message)
+    assert_equal "$.a", error.json_path
+  end
+
+  def test_nesting_error_does_not_leak_nesting_depth
+    parser = new_parser(max_nesting: 1)
+    parser << '[[1]'
+    assert_raise(JSON::NestingError) { parser.parse }
+    assert parser.parse
+    assert_equal [1], parser.value
+
+    parser << '[2]'
+    assert parser.parse
+    assert_equal [2], parser.value
+
+    parser = new_parser(max_nesting: 1)
+    parser << '{"a":{1}'
+    assert_raise(JSON::NestingError) { parser.parse }
+    assert parser.parse
+    assert_equal({ "a" => 1 }, parser.value)
+
+    parser << '{"b":2}'
+    assert parser.parse
+    assert_equal({ "b" => 2 }, parser.value)
+  end
+
   def test_spill_rvalue_stack
     expected = [1] * 1000
     @parser << JSON.dump(expected)
