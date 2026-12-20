@@ -2160,6 +2160,21 @@ static VALUE cParserConfig_initialize(VALUE self, VALUE opts)
     return self;
 }
 
+static VALUE cParserConfig_init_copy(VALUE self, VALUE orig)
+{
+    rb_check_frozen(self);
+    if (self == orig) return self;
+    GET_PARSER_CONFIG;
+    JSON_ParserConfig *orig_config;
+    TypedData_Get_Struct(orig, JSON_ParserConfig, &JSON_ParserConfig_type, orig_config);
+
+    MEMCPY(config, orig_config, JSON_ParserConfig, 1);
+    RB_OBJ_WRITTEN(self, Qundef, config->on_load_proc);
+    RB_OBJ_WRITTEN(self, Qundef, config->decimal_class);
+
+    return self;
+}
+
 static VALUE cParser_parse(JSON_ParserConfig *config, VALUE src)
 {
     VALUE Vsource = convert_encoding(src);
@@ -2923,6 +2938,7 @@ void Init_parser(void)
 
     rb_define_alloc_func(cParserConfig, cJSON_parser_s_allocate);
     rb_define_private_method(cParserConfig, "initialize", cParserConfig_initialize, 1);
+    rb_define_method(cParserConfig, "initialize_copy", cParserConfig_init_copy, 1);
     rb_define_method(cParserConfig, "parse", cParserConfig_parse, 1);
 
     VALUE cParser = rb_define_class_under(mExt, "Parser", rb_cObject);

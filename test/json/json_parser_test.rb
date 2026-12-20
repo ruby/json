@@ -1101,6 +1101,17 @@ class JSONParserTest < Test::Unit::TestCase
     assert_raise(JSON::NestingError) { parser_config.parse("[" * 101 + "1" + "]" * 101) }
   end
 
+  def test_config_dup
+    on_load = ->(v) { Float === v ? v.to_s : v }
+    parser_config = JSON::Parser::Config.new(symbolize_names: true, freeze: true, max_nesting: 2, on_load: on_load)
+    copy = parser_config.dup
+    result = copy.parse('{"a":1.5}')
+    assert_equal({ a: "1.5" }, result)
+    assert_predicate result, :frozen?
+    assert_raise(JSON::NestingError) { copy.parse("[[[1]]]") }
+    assert_equal({ a: "1.5" }, parser_config.clone.parse('{"a":1.5}'))
+  end
+
   def test_mutating_source_string_during_parsing
     expected = ([1] * 100) + [2.3] + ([1] * 100)
     source = JSON.generate(expected)
