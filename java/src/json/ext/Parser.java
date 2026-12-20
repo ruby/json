@@ -120,7 +120,14 @@ public class Parser extends RubyObject {
         this.onLoadProc      = opts.getProc("on_load");
 
         this.decimalClass    = opts.getClass("decimal_class", null);
+        setDecimalFactory(runtime);
 
+        opts.ensureEmpty();
+
+        return this;
+    }
+
+    private void setDecimalFactory(Ruby runtime) {
         if (decimalClass == null) {
             this.decimalFactory = this::createFloat;
         } else if (decimalClass == runtime.getClass("BigDecimal")) {
@@ -128,9 +135,27 @@ public class Parser extends RubyObject {
         } else {
             this.decimalFactory = this::createCustomDecimal;
         }
+    }
 
-        opts.ensureEmpty();
-
+    @JRubyMethod
+    public IRubyObject initialize_copy(ThreadContext context, IRubyObject vOrig) {
+        checkFrozen();
+        if (!(vOrig instanceof Parser)) {
+            throw context.runtime.newTypeError(vOrig, getType());
+        }
+        Parser orig = (Parser)vOrig;
+        this.maxNesting = orig.maxNesting;
+        this.allowNaN = orig.allowNaN;
+        this.allowTrailingComma = orig.allowTrailingComma;
+        this.allowComments = orig.allowComments;
+        this.allowControlCharacters = orig.allowControlCharacters;
+        this.allowInvalidEscape = orig.allowInvalidEscape;
+        this.allowDuplicateKey = orig.allowDuplicateKey;
+        this.symbolizeNames = orig.symbolizeNames;
+        this.freeze = orig.freeze;
+        this.onLoadProc = orig.onLoadProc;
+        this.decimalClass = orig.decimalClass;
+        setDecimalFactory(context.runtime);
         return this;
     }
 
