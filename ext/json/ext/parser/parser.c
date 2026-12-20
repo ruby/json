@@ -2947,6 +2947,7 @@ void Init_parser(void)
     VALUE cResumableParser = rb_define_class_under(mJSON, "ResumableParser", rb_cObject);
     rb_define_alloc_func(cResumableParser, cResumableParser_allocate);
     rb_define_private_method(cResumableParser, "initialize", cResumableParser_initialize, -1);
+    rb_undef_method(cResumableParser, "initialize_copy");
     rb_define_method(cResumableParser, "<<", cResumableParser_feed, 1);
     rb_define_method(cResumableParser, "parse", cResumableParser_parse, 0);
     rb_define_method(cResumableParser, "value", cResumableParser_value, 0);
