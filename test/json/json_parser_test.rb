@@ -1087,6 +1087,20 @@ class JSONParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_config_reinitialize_resets_options
+    parser_config = JSON::Parser::Config.new(symbolize_names: true, freeze: true, on_load: ->(v) { v }, decimal_class: Float)
+    parser_config.send(:initialize, {})
+    result = parser_config.parse('{"a":"b","c":1.5}')
+    assert_equal({ "a" => "b", "c" => 1.5 }, result)
+    refute_predicate result, :frozen?
+    assert_raise(JSON::NestingError) { parser_config.parse("[" * 101 + "1" + "]" * 101) }
+  end
+
+  def test_config_allocate_has_default_max_nesting
+    parser_config = JSON::Parser::Config.allocate
+    assert_raise(JSON::NestingError) { parser_config.parse("[" * 101 + "1" + "]" * 101) }
+  end
+
   def test_mutating_source_string_during_parsing
     expected = ([1] * 100) + [2.3] + ([1] * 100)
     source = JSON.generate(expected)

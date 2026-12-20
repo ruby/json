@@ -44,7 +44,7 @@ import static org.jruby.util.ConvertDouble.DoubleConverter;
  */
 public class Parser extends RubyObject {
     private final RuntimeInfo info;
-    private long maxNesting;
+    private long maxNesting = DEFAULT_MAX_NESTING;
     private boolean allowNaN;
     private boolean allowTrailingComma;
     private boolean allowComments;
