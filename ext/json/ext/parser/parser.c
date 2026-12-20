@@ -2111,9 +2111,18 @@ static int parser_config_init_i(VALUE key, VALUE val, VALUE data)
     return ST_CONTINUE;
 }
 
+static void parser_config_reset(JSON_ParserConfig *config)
+{
+    *config = (JSON_ParserConfig){
+        .on_load_proc = Qfalse,
+        .decimal_class = Qfalse,
+        .max_nesting = 100,
+    };
+}
+
 static void parser_config_init(JSON_ParserConfig *config, VALUE opts, VALUE self, bool strict)
 {
-    config->max_nesting = 100;
+    parser_config_reset(config);
 
     struct parser_config_init_args args = {
         .config = config,
@@ -2284,7 +2293,9 @@ static const rb_data_type_t JSON_ParserConfig_type = {
 static VALUE cJSON_parser_s_allocate(VALUE klass)
 {
     JSON_ParserConfig *config;
-    return TypedData_Make_Struct(klass, JSON_ParserConfig, &JSON_ParserConfig_type, config);
+    VALUE obj = TypedData_Make_Struct(klass, JSON_ParserConfig, &JSON_ParserConfig_type, config);
+    parser_config_reset(config);
+    return obj;
 }
 
 static void json_str_clear(VALUE str)
