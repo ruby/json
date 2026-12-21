@@ -2303,6 +2303,7 @@ typedef struct JSON_ResumableParserStruct {
     VALUE buffer;
     size_t parsed_bytes;
     size_t incomplete_bytes;
+    size_t scanned_bytes; // how much of the incomplete token at the cursor doesn't need to be scanned again
     bool complete;
     bool in_use;
     bool initialized;
@@ -2563,6 +2564,90 @@ static JSON_ResumableParser *ResumableParser_acquire(VALUE self, bool lock)
     return parser;
 }
 
+// When the previous #parse stopped in the middle of a token, the cursor is back at the start of that token.
+// Parsing it again on every chunk would be quadratic, so first look for its end in the bytes not scanned yet.
+// May return false for an incomplete token, in which case json_parse_any has the final say.
+static bool json_token_still_incomplete_p(JSON_ResumableParser *parser)
+{
+    JSON_ParserState *state = &parser->state;
+    const char *token = state->cursor;
+    const char *end = state->end;
+    const char *scan = token + (parser->scanned_bytes ? parser->scanned_bytes : 1);
+    bool incomplete = false;
+
+    JSON_ASSERT(parser->scanned_bytes <= parser->incomplete_bytes && parser->incomplete_bytes <= rest(state));
+
+    switch (*token) {
+        case '-':
+            if (parser->incomplete_bytes > 1 && token[1] == 'I') { // -Infinity
+                return false;
+            }
+            // fallthrough
+        case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9':
+            // Only digits can be appended without limit, a number has at most one '.' and one exponent.
+            scan = token + parser->incomplete_bytes;
+            while (scan < end && rb_isdigit(*scan)) {
+                scan++;
+            }
+            incomplete = scan == end;
+            break;
+
+        case '"':
+            state->cursor = scan;
+            while (true) {
+                if (!string_scan(state)) {
+                    incomplete = true;
+                    break;
+                }
+                if (*state->cursor == '\\') {
+                    if (rest(state) < 2) {
+                        incomplete = true;
+                        break;
+                    }
+                    state->cursor += 2;
+                } else if (*state->cursor != '"' && parser->config.allow_control_characters) {
+                    state->cursor++;
+                } else {
+                    break;
+                }
+            }
+            scan = state->cursor;
+            state->cursor = token;
+            break;
+
+        case '/':
+            if (end - token < 2) {
+                return false;
+            }
+            if (token[1] == '/') {
+                incomplete = !memchr(scan, '\n', end - scan);
+                scan = end;
+            } else if (token[1] == '*') {
+                if (scan < token + 2) {
+                    scan = token + 2;
+                }
+                while (true) {
+                    const char *star = memchr(scan, '*', end - scan);
+                    scan = star ? star : end;
+                    if (end - scan < 2) {
+                        incomplete = true;
+                        break;
+                    }
+                    if (scan[1] == '/') {
+                        break;
+                    }
+                    scan++;
+                }
+            }
+            break;
+    }
+
+    if (incomplete) {
+        parser->scanned_bytes = scan - token;
+    }
+    return incomplete;
+}
+
 /*
  * call-seq: parse -> true or false
  *
@@ -2587,6 +2672,13 @@ static VALUE cResumableParser_parse(VALUE self)
         parser->in_use = false;
         return Qfalse;
     }
+
+    if (parser->incomplete_bytes && json_token_still_incomplete_p(parser)) {
+        parser->incomplete_bytes = rest(&parser->state);
+        parser->in_use = false;
+        return Qfalse;
+    }
+    parser->scanned_bytes = 0;
 
     if (parser->frames.head == 0) {
         json_frame_stack_push(&parser->state, (json_frame){
@@ -2697,6 +2789,7 @@ static VALUE cResumableParser_clear(VALUE self)
     parser->complete = true;
     parser->parsed_bytes = 0;
     parser->incomplete_bytes = 0;
+    parser->scanned_bytes = 0;
     parser->frames.head = 0;
     parser->value_stack.head = 0;
     parser->state.name_cache.length = 0;
