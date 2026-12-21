@@ -1156,6 +1156,8 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
     fbuffer_append_char(buffer, '[');
     if (RB_UNLIKELY(data->state->array_nl)) fbuffer_append_str(buffer, data->state->array_nl);
     for (rb_len_t i = 0; i < RARRAY_LEN(obj); i++) {
+        // Appending may flush to the IO and run Ruby code that shrinks the array, so read the element first.
+        VALUE element = RARRAY_AREF(obj, i);
         if (i > 0) {
             fbuffer_append_char(buffer, ',');
             if (RB_UNLIKELY(data->state->array_nl)) fbuffer_append_str(buffer, data->state->array_nl);
@@ -1163,7 +1165,7 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
         if (RB_UNLIKELY(data->state->array_nl && data->state->indent)) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
-        generate_json(buffer, data, RARRAY_AREF(obj, i));
+        generate_json(buffer, data, element);
     }
     data->depth = --depth;
     if (RB_UNLIKELY(data->state->array_nl)) {

@@ -130,6 +130,27 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal true, expected == io.string, 'IO output must preserve the original string'
   end
 
+  def test_dump_array_shrunk_during_io_write
+    # The fragment fills the buffer up to the separator, newline or indent that precedes the second element.
+    [
+      [{}, '['],
+      [{array_nl: "\n"}, "[\n,"],
+      [{array_nl: "\n", indent: '  '}, "[\n  ,\n"],
+    ].each do |options, surroundings|
+      options = options.merge(buffer_initial_length: 64)
+      array = [JSON::Fragment.new('1' * (64 - surroundings.bytesize)), 'b' * 10]
+      expected = JSON.dump(array, options)
+      io = StringIO.new
+      io.define_singleton_method(:write) do |chunk|
+        array.fill(nil).clear
+        super(chunk)
+      end
+      assert_same io, JSON.dump(array, io, options)
+      assert_empty array
+      assert_equal expected, io.string
+    end
+  end
+
   def test_not_frozen
     [
       [[], '[]'],
