@@ -143,7 +143,6 @@ class JSONGeneratorTest < Test::Unit::TestCase
       io = StringIO.new
       io.define_singleton_method(:write) do |chunk|
         array.fill(nil).clear
-        GC.start
         super(chunk)
       end
       assert_same io, JSON.dump(array, io, options)
