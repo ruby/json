@@ -236,7 +236,8 @@ class JSONResumageParserTest < Test::Unit::TestCase
       -Infinity, {"long key \\\"": "b", "c": 12345678901234567890}, 3]
     JSON
 
-    [doc, '"ab\\\\"'].each do |json|
+    brackets = "[  /* a */ // b\n { /*/ c **/ \"k\" : [ // d\n  1 ] } ]"
+    [doc, '"ab\\\\"', brackets].each do |json|
       expected = JSON.parse(json, **options)
       1.upto(json.bytesize) do |chunk_size|
         parser = new_parser(**options)
