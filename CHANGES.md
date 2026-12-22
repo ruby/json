@@ -2,6 +2,10 @@
 
 ### Unreleased
 
+### 2026-12-22 (3.3.2)
+
+* Harderning against numerous situations that will never happen to appease clankers.
+
 ### 2026-12-16 (3.3.1)
 
 * Better handle stack overflow in `JSON.generate`.
