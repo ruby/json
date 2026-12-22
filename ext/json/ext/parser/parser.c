@@ -817,6 +817,7 @@ json_eat_comments(JSON_ParserState *state, JSON_ParserConfig *config, const char
 
     switch (peek(state)) {
         case '/': {
+            json_resume_scan(state, start);
             const char *newline = memchr(state->cursor, '\n', state->end - state->cursor);
             if (!newline) {
                 // state->parser marks resumable mode, where the buffer end is only a
@@ -824,6 +825,7 @@ json_eat_comments(JSON_ParserState *state, JSON_ParserConfig *config, const char
                 // the comment unterminated instead of consuming to end as a one-shot
                 // parse would.
                 if (state->parser) {
+                    json_suspend_scan(state, start, state->end);
                     raise_eos_error_at("unterminated comment, expected end of line", state, rewind_pos);
                 }
                 state->cursor = state->end;
@@ -834,10 +836,13 @@ json_eat_comments(JSON_ParserState *state, JSON_ParserConfig *config, const char
         }
         case '*': {
             state->cursor++;
+            json_resume_scan(state, start);
 
             while (true) {
                 const char *next_match = memchr(state->cursor, '*', state->end - state->cursor);
                 if (!next_match) {
+                    bool trailing_star = state->end - start > 2 && state->end[-1] == '*';
+                    json_suspend_scan(state, start, trailing_star ? state->end - 1 : state->end);
                     raise_eos_error_at("unterminated comment, expected closing '*/'", state, rewind_pos);
                 }
 
