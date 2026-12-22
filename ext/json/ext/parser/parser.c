@@ -604,6 +604,13 @@ static inline bool json_resume_scan(JSON_ParserState *state, const char *token)
     return true;
 }
 
+static inline void json_resume_whitespace(JSON_ParserState *state, const char *bracket)
+{
+    if (!json_resume_scan(state, bracket) && state->resume_token && state->resume_token > bracket) {
+        state->cursor = state->resume_token;
+    }
+}
+
 static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t *column_out)
 {
     JSON_ASSERT(!state->parser);
@@ -1760,6 +1767,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
             case '[': {
                 state->cursor++;
+                if (resumable) {
+                    json_resume_whitespace(state, value_start);
+                }
                 // The '[' is consumed but its frame is only pushed below, so a
                 // comment suspending here must resume from the bracket.
                 json_eat_whitespace_resume_at(state, config, true, value_start);
@@ -1773,6 +1783,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     value = json_decode_array(state, config, 0);
                     break;
                 } else if (resumable && eos(state)) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
@@ -1794,6 +1805,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
             case '{': {
                 state->cursor++;
+                if (resumable) {
+                    json_resume_whitespace(state, value_start);
+                }
                 // Same as '[': the frame is only pushed below.
                 json_eat_whitespace_resume_at(state, config, true, value_start);
 
@@ -1805,6 +1819,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     value = json_decode_object(state, config, 0);
                     break;
                 } else if (resumable && eos(state)) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
