@@ -2453,17 +2453,27 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
  * === Security
  *
  * An incomplete document is buffered in full and there is no size limit, so when reading
- * from an untrusted source the caller is responsible for bounding how much data is fed.
+ * from an untrusted source the caller is responsible for bounding how much data is fed,
+ * and how long to wait for the complete document.
+ *
  * For example:
  *
+ *  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DOCUMENT_TIMEOUT
  *  loop do
- *    if parser.parsed_bytes > DOCUMENT_MAX_SIZE
- *      raise "document too large"
- *    end
- *
- *    parser << read_chunk
- *    while parser.parse
- *      process(parser.value)
+ *    case chunk = socket.read_nonblock(4096, exception: false)
+ *    when :wait_readable
+ *      timeout = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+ *      if timeout <= 0 || !socket.wait_readable(timeout)
+ *        raise "document took too long"
+ *      end
+ *    when nil
+ *      break # EOF
+ *    else
+ *      parser << chunk
+ *      while parser.parse
+ *        process(parser.value)
+ *        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DOCUMENT_TIMEOUT
+ *      end
  *    end
  *  end
  */
