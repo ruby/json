@@ -260,6 +260,32 @@ class JSONResumageParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_incomplete_string_is_completed_by_its_closing_quote
+    ["", "a\nb"].each do |string|
+      parser = new_parser(allow_control_characters: true)
+      "\"#{string}".each_char do |char|
+        parser << char
+        refute parser.parse
+      end
+      parser << '"'
+      assert parser.parse
+      assert_equal string, parser.value
+    end
+  end
+
+  def test_parsed_bytes_includes_all_of_an_incomplete_token
+    ['"', "12", "//", "/*"].each do |token|
+      parser = new_parser(allow_comments: true)
+      parser << token
+      refute parser.parse
+      1.upto(3) do |i|
+        parser << "1"
+        refute parser.parse
+        assert_equal token.bytesize + i, parser.parsed_bytes
+      end
+    end
+  end
+
   def test_nul_byte_is_a_syntax_error
     # A NUL byte in a structural position must raise, not stall forever waiting for more input
     # (peek() returns 0 both at EOS and for a literal NUL byte).
