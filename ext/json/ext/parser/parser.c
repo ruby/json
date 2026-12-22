@@ -1473,7 +1473,7 @@ static inline ssize_t json_parse_digits(JSON_ParserState *state, uint64_t *accum
     return (ssize_t)(state->cursor - start);
 }
 
-static inline VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig *config, bool negative, const char *start, bool resumable)
+ALWAYS_INLINE(static) VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig *config, bool negative, const char *start, bool resumable)
 {
     bool integer = true;
     const char first_digit = *state->cursor;
