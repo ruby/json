@@ -1499,6 +1499,16 @@ static inline ssize_t json_parse_digits(JSON_ParserState *state, uint64_t *accum
 
 ALWAYS_INLINE(static) VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig *config, bool negative, const char *start, bool resumable)
 {
+    if (RB_UNLIKELY(resumable && json_resume_scan(state, start))) {
+        while (rb_isdigit(peek(state))) {
+            state->cursor++;
+        }
+        if (eos(state)) {
+            return Qundef;
+        }
+        state->cursor = negative ? start + 1 : start;
+    }
+
     bool integer = true;
     const char first_digit = *state->cursor;
 
@@ -1705,6 +1715,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                 // Top level numbers are ambiguous when parsing streams, we can't
                 // know if we parsed all the digits if we hit EOS.
                 if (RB_UNLIKELY(resumable && eos(state))) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
@@ -1721,6 +1732,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                 // Top level numbers are ambiguous when parsing streams, we can't
                 // know if we parsed all the digits if we hit EOS.
                 if (RB_UNLIKELY(resumable && eos(state))) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
