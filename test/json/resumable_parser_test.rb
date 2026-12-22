@@ -229,6 +229,63 @@ class JSONResumageParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_incomplete_tokens_split_across_feeds_are_resumed_correctly
+    options = { allow_comments: true, allow_nan: true }
+    doc = <<~'JSON'
+      ["a long \"string\" \\", "\\", "", -12.5e+10, 1, /*/ * / ***/ 2, // " ]
+      -Infinity, {"long key \\\"": "b", "c": 12345678901234567890}, 3]
+    JSON
+
+    [doc, '"ab\\\\"'].each do |json|
+      expected = JSON.parse(json, **options)
+      1.upto(json.bytesize) do |chunk_size|
+        parser = new_parser(**options)
+        values = []
+        json.scan(/.{1,#{chunk_size}}/m) do |chunk|
+          parser << chunk
+          values << parser.value if parser.parse
+        end
+        assert_equal [expected], values, "#{json.inspect}, chunk_size: #{chunk_size}"
+      end
+    end
+  end
+
+  def test_syntax_error_after_an_incomplete_token
+    [['"abc', "\n"], ['-I', '9'], ['12', '.-']].each do |incomplete, invalid|
+      parser = new_parser(allow_nan: true)
+      parser << incomplete
+      refute parser.parse
+      parser << invalid
+      assert_raise(JSON::ParserError, "#{incomplete}#{invalid}") { parser.parse }
+    end
+  end
+
+  def test_incomplete_string_is_completed_by_its_closing_quote
+    ["", "a\nb"].each do |string|
+      parser = new_parser(allow_control_characters: true)
+      "\"#{string}".each_char do |char|
+        parser << char
+        refute parser.parse
+      end
+      parser << '"'
+      assert parser.parse
+      assert_equal string, parser.value
+    end
+  end
+
+  def test_parsed_bytes_includes_all_of_an_incomplete_token
+    ['"', "12", "//", "/*"].each do |token|
+      parser = new_parser(allow_comments: true)
+      parser << token
+      refute parser.parse
+      1.upto(3) do |i|
+        parser << "1"
+        refute parser.parse
+        assert_equal token.bytesize + i, parser.parsed_bytes
+      end
+    end
+  end
+
   def test_nul_byte_is_a_syntax_error
     # A NUL byte in a structural position must raise, not stall forever waiting for more input
     # (peek() returns 0 both at EOS and for a literal NUL byte).
