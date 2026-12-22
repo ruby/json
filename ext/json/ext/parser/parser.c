@@ -436,6 +436,8 @@ typedef struct JSON_ParserStateStruct {
     size_t in_array;
     size_t current_nesting;
     VALUE parser;
+    const char *resume_token;
+    const char *resume_scan;
 } JSON_ParserState;
 
 static json_frame_stack *json_frame_stack_spill(json_frame_stack *old_stack, VALUE *handle, json_frame_stack **stack_ref);
@@ -584,6 +586,22 @@ static inline char peek(JSON_ParserState *state)
         return 0;
     }
     return *state->cursor;
+}
+
+static inline void json_suspend_scan(JSON_ParserState *state, const char *token, const char *scanned)
+{
+    state->resume_token = token;
+    state->resume_scan = scanned;
+}
+
+static inline bool json_resume_scan(JSON_ParserState *state, const char *token)
+{
+    if (token != state->resume_token) {
+        return false;
+    }
+    state->cursor = state->resume_scan;
+    state->resume_token = NULL;
+    return true;
 }
 
 static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t *column_out)
@@ -1334,16 +1352,10 @@ ALWAYS_INLINE(static) bool string_scan(JSON_ParserState *state)
         state->cursor++;
     }
 
-    // If the string ended with an unterminated escape sequence, we might
-    // have gone past the end.
-    if (RB_UNLIKELY(state->cursor > state->end)) {
-        state->cursor = state->end;
-    }
-
     return false;
 }
 
-static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name, const char *start)
+static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name, const char *start, bool resumed)
 {
     const char *backslashes[JSON_MAX_UNESCAPE_POSITIONS];
     JSON_UnescapePositions positions = {
@@ -1355,6 +1367,9 @@ static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfi
     do {
         switch (*state->cursor) {
             case '"': {
+                if (RB_UNLIKELY(resumed)) {
+                    positions = (JSON_UnescapePositions){ .positions = backslashes, .additional_backslashes = SIZE_MAX };
+                }
                 VALUE string = json_string_unescape(state, config, start, state->cursor, is_name, &positions);
                 state->cursor++;
                 return string;
@@ -1379,25 +1394,29 @@ static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfi
         state->cursor++;
     } while (string_scan(state));
 
+    json_suspend_scan(state, start - 1, state->cursor > state->end ? state->end - 1 : state->end);
+    state->cursor = state->end;
     return Qundef;
 }
 
-ALWAYS_INLINE(static) VALUE json_parse_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name)
+ALWAYS_INLINE(static) VALUE json_parse_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name, bool resumable)
 {
     state->cursor++;
     const char *start = state->cursor;
+    bool resumed = resumable && json_resume_scan(state, start - 1);
 
     if (RB_UNLIKELY(!string_scan(state))) {
+        json_suspend_scan(state, start - 1, state->cursor);
         return Qundef;
     }
 
     VALUE string;
-    if (RB_LIKELY(*state->cursor == '"')) {
+    if (RB_LIKELY(*state->cursor == '"' && !resumed)) {
         string = json_string_fastpath(state, config, start, state->cursor, is_name);
         state->cursor++;
     }
     else {
-        string = json_parse_escaped_string(state, config, is_name, start);
+        string = json_parse_escaped_string(state, config, is_name, start, resumed);
     }
 
     return string;
@@ -1709,7 +1728,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
             case '"': {
                 // %r{\A"[^"\\\t\n\x00]*(?:\\[bfnrtu\\/"][^"\\]*)*"}
-                value = json_parse_string(state, config, false);
+                value = json_parse_string(state, config, false, resumable);
 
                 if (RB_UNLIKELY(UNDEF_P(value))) {
                     bool is_eos = eos(state);
@@ -1830,7 +1849,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
         const char *start = state->cursor;
 
         if (RB_LIKELY(peek(state) == '"')) {
-            VALUE string = json_parse_string(state, config, true);
+            VALUE string = json_parse_string(state, config, true, resumable);
             if (UNDEF_P(string)) {
                 if (resumable && eos(state)) {
                     state->cursor = start;
@@ -2329,6 +2348,8 @@ typedef struct JSON_ResumableParserStruct {
     VALUE buffer;
     size_t parsed_bytes;
     size_t incomplete_bytes;
+    size_t resume_token;
+    size_t resume_scan;
     bool complete;
     bool in_use;
     bool initialized;
@@ -2650,10 +2671,23 @@ static VALUE cResumableParser_parse(VALUE self)
     };
     int status;
     const char *initial_cursor = parser->state.cursor;
+    parser->state.resume_token = NULL;
+    if (parser->resume_scan) {
+        parser->state.resume_token = initial_cursor + parser->resume_token;
+        parser->state.resume_scan = parser->state.resume_token + parser->resume_scan;
+    }
+
     parser->complete = rb_protect(json_parse_any_resumable_safe, (VALUE)&args, &status);
 
     if (status) {
         parser->complete = true; // a parse error is considered complete
+    }
+
+    parser->resume_scan = 0;
+    if (!parser->complete && parser->state.resume_token) {
+        JSON_ASSERT(parser->state.resume_token >= parser->state.cursor && parser->state.resume_scan <= parser->state.end);
+        parser->resume_token = parser->state.resume_token - parser->state.cursor;
+        parser->resume_scan = parser->state.resume_scan - parser->state.resume_token;
     }
 
     JSON_ASSERT(parser->state.cursor >= initial_cursor && parser->state.cursor <= parser->state.end);
@@ -2733,6 +2767,7 @@ static VALUE cResumableParser_clear(VALUE self)
     parser->complete = true;
     parser->parsed_bytes = 0;
     parser->incomplete_bytes = 0;
+    parser->resume_scan = 0;
     parser->frames.head = 0;
     parser->value_stack.head = 0;
     parser->state.name_cache.length = 0;
