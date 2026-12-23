@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+* Fix a buffer overflow in `JSON.generate` when the generated document size overflows `size_t`.
+
 ### 2026-12-22 (3.3.2)
 
 * Harderning against numerous situations that will never happen to appease clankers.
