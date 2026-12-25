@@ -4,6 +4,7 @@
 
 * Fix a buffer overflow in `JSON.generate` when the generated document size overflows `size_t`.
 * Fix `JSON::ParserError` messages containing invalid UTF-8 when the source does. The quoted source text now has U+FFFD in place of each invalid byte sequence.
+* Fix `JSON::Coder` passing `false` as the second block argument for Hash keys that aren't valid UTF-8 strings.
 
 ### 2026-12-22 (3.3.2)
 
