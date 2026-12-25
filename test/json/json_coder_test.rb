@@ -143,6 +143,50 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_same invalid_utf8, error.invalid_object
   end
 
+  def test_json_coder_rfc8785_returning_same_non_utf8_key
+    iso_e = "\u00e9".encode(Encoding::ISO_8859_1).freeze
+    coder = JSON::Coder.new(rfc8785: true) { |obj| obj }
+
+    assert_equal '{"é":1}', coder.dump(iso_e => 1)
+    assert_equal '{"a":2,"é":1}', coder.dump(iso_e => 1, 'a' => 2)
+    assert_equal '{"é":1}', coder.dump(iso_e.to_sym => 1)
+    assert_raise(JSON::GeneratorError) { coder.dump("\u00e9" => 1, iso_e => 2) }
+
+    invalid_utf8 = "\xFF"
+    error = assert_raise(JSON::GeneratorError) { coder.dump(invalid_utf8 => 1) }
+    assert_equal 'source sequence is illegal/malformed utf-8', error.message
+    assert_same invalid_utf8, error.invalid_object
+
+    invalid_binary = "\xFF".b.freeze
+    error = assert_raise(JSON::GeneratorError) { coder.dump(invalid_binary => 1) }
+    assert_same invalid_binary, error.invalid_object
+    assert_kind_of Encoding::UndefinedConversionError, error.cause
+
+    coder_dup = JSON::Coder.new(rfc8785: true) { |obj| obj.dup }
+    error = assert_raise(JSON::GeneratorError) { coder_dup.dump(iso_e => 1) }
+    assert_equal 'source sequence is illegal/malformed utf-8', error.message
+    assert_same iso_e, error.invalid_object
+  end
+
+  def test_json_coder_rfc8785_converted_non_utf8_key
+    iso_e = "\u00e9".encode(Encoding::ISO_8859_1)
+    coder = JSON::Coder.new(rfc8785: true) { |obj, is_key| is_key ? iso_e : obj }
+
+    assert_equal '{"a":2,"é":1}', coder.dump(Object.new => 1, 'a' => 2)
+    assert_raise(JSON::GeneratorError) { coder.dump(Object.new => 1, "\u00e9" => 2) }
+  end
+
+  def test_json_coder_rfc8785_duplicate_key_calls_as_json_once
+    calls = 0
+    coder = JSON::Coder.new(rfc8785: true) do |_object, _is_key|
+      calls += 1
+      calls <= 2 ? 'a' : "key_#{calls}"
+    end
+    error = assert_raise(JSON::GeneratorError) { coder.dump(Object.new => 1, Object.new => 2) }
+    assert_equal 'detected duplicate key "a"', error.message
+    assert_equal 2, calls
+  end
+
   def test_json_coder_options
     coder = JSON::Coder.new(array_nl: "\n") do |object|
       42
