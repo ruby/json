@@ -43,8 +43,41 @@ module JSON
         str.ascii_only? || (str.encoding == Encoding::UTF_8 && str.valid_encoding?)
       end
 
+      def convert_to_s(key) # :nodoc:
+        str = key.to_s
+        unless String === str
+          raise TypeError, "can't convert #{key.class} to String (#{key.class}#to_s gives #{str.class})"
+        end
+        str
+      end
+
+      def encode_key(key) # :nodoc:
+        if key.encoding == Encoding::UTF_8
+          raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
+        end
+
+        begin
+          encoded = key.encode(Encoding::UTF_8)
+        rescue EncodingError => error
+          raise GeneratorError.new(error.message, key)
+        end
+
+        unless String === encoded
+          raise TypeError, "wrong argument type #{encoded.class} (expected String)"
+        end
+
+        unless valid_encoding?(encoded)
+          raise GeneratorError.new("source sequence is illegal/malformed utf-8", encoded)
+        end
+
+        encoded
+      end
+
       def coerce_key(key, strict, as_json) # :nodoc:
-        return key.to_s unless strict
+        unless strict
+          key = convert_to_s(key) unless key.class == String
+          return valid_encoding?(key) ? key : encode_key(key)
+        end
 
         as_json_called = false
 
@@ -55,48 +88,31 @@ module JSON
 
         if Symbol === key
           key = key.to_s
-        end
-
-        unless String === key
+        elsif String === key
+          key = convert_to_s(key) unless key.class == String
+        else
           raise GeneratorError.new("#{key.class} not allowed as object key in JSON", key)
         end
 
         unless valid_encoding?(key)
-          if as_json_called
-            raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
-          end
-
-          if as_json
-            key = as_json.call(key, true)
-            unless String === key
-              raise GeneratorError.new("#{key.class} not allowed as object key in JSON", key)
-            end
-          elsif key.encoding != Encoding::UTF_8
-            begin
-              key = key.encode(Encoding::UTF_8)
-            rescue EncodingError => error
-              raise GeneratorError.new(error.message, key)
+          if !as_json_called && as_json
+            coerced = as_json.call(key, true)
+            unless coerced.equal?(key)
+              unless String === coerced
+                raise GeneratorError.new("#{coerced.class} not allowed as object key in JSON", coerced)
+              end
+              coerced = convert_to_s(coerced) unless coerced.class == String
+              unless valid_encoding?(coerced)
+                raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
+              end
+              return coerced
             end
           end
 
-          unless Ext.valid_encoding?(key)
-            raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
-          end
+          key = encode_key(key)
         end
 
         key
-      end
-
-      def on_duplicate_key(hash, strict, as_json)
-        set = {}
-        hash.each_key do |key|
-          key = coerce_key(key, strict, as_json)
-          if set[key]
-            raise GeneratorError.new("detected duplicate key #{key.inspect}", key)
-          else
-            set[key] = true
-          end
-        end
       end
     end
 
@@ -161,13 +177,21 @@ module JSON
     })
 
     generator::State.rfc8785_sort_keys_proc = shareable_lambda(->(hash, strict, as_json) {
-      converted = hash.transform_keys { |k| Ext.coerce_key(k, strict, as_json) }
+      return hash if hash.empty?
 
-      if converted.size < hash.size
-        Ext.on_duplicate_key(hash, strict, as_json)
+      converted = {}
+      hash.each do |k, v|
+        k = Ext.coerce_key(k, strict, as_json)
+        size = converted.size
+        converted[k] = v
+        if converted.size == size
+          raise GeneratorError.new("detected duplicate key #{k.inspect}", k)
+        end
       end
 
-      converted.sort_by { |k,| k.encode(Encoding::UTF_16) }.to_h
+      return converted if converted.size == 1
+
+      converted.sort_by { |k,| k.encode(Encoding::UTF_16BE, Encoding::UTF_8) }.to_h
     })
 
     JSON.generator = generator

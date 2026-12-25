@@ -1618,6 +1618,71 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal '{"0":"b","1":"a"}', JSON.generate({ 1 => 'a', '0' => 'b' }, options.merge(as_json: as_json))
   end
 
+  def test_rfc8785_non_strict_key_encoding_and_duplicates
+    iso_e = "\u00e9".encode(Encoding::ISO_8859_1)
+    utf16_a = "a".encode(Encoding::UTF_16BE)
+
+    assert_rfc8785 '{}', {}
+    assert_rfc8785 '{"a":2,"é":1}', { iso_e => 1, 'a' => 2 }
+    assert_rfc8785 '{"a":1,"b":2}', { utf16_a => 1, 'b' => 2 }
+
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ "\u00e9" => 1, iso_e => 2 }, rfc8785: true) }
+    assert_equal 'detected duplicate key "é"', error.message
+    assert_equal "\u00e9", error.invalid_object
+
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ 'a' => 1, utf16_a => 2 }, rfc8785: true) }
+    assert_equal 'detected duplicate key "a"', error.message
+    assert_equal 'a', error.invalid_object
+
+    invalid_utf8 = "\xFF"
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ invalid_utf8 => 1 }, rfc8785: true) }
+    assert_equal 'source sequence is illegal/malformed utf-8', error.message
+    assert_same invalid_utf8, error.invalid_object
+
+    invalid_binary = "\xFF".b.freeze
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ invalid_binary => 1 }, rfc8785: true) }
+    assert_same invalid_binary, error.invalid_object
+    assert_kind_of Encoding::UndefinedConversionError, error.cause
+
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ "\xFF".b.to_sym => 1 }, rfc8785: true) }
+    assert_kind_of Encoding::UndefinedConversionError, error.cause
+
+    assert_raise(TypeError) { JSON.generate({ FakeString.new => 1 }, rfc8785: true) }
+  end
+
+  def test_rfc8785_string_subclass_keys
+    sub = Class.new(String) do
+      def to_s
+        'a'
+      end
+    end
+
+    assert_equal '{"a":1,"m":2}', JSON.generate({ sub.new('z') => 1, 'm' => 2 }, rfc8785: true)
+    assert_equal '{"a":1,"m":2}', JSON.generate({ sub.new('z') => 1, 'm' => 2 }, strict: true, rfc8785: true)
+
+    assert_raise(JSON::GeneratorError) { JSON.generate({ sub.new('z') => 1, 'a' => 2 }, rfc8785: true) }
+    assert_raise(JSON::GeneratorError) { JSON.generate({ sub.new('z') => 1, 'a' => 2 }, strict: true, rfc8785: true) }
+
+    broken = Class.new(String) do
+      def to_s
+        false
+      end
+    end
+    assert_raise(TypeError) { JSON.generate({ broken.new('a') => 1 }, rfc8785: true) }
+    assert_raise(TypeError) { JSON.generate({ broken.new('a') => 1 }, strict: true, rfc8785: true) }
+
+    bad_encode = Class.new(String) do
+      def to_s
+        self
+      end
+
+      def encode(*)
+        42
+      end
+    end
+    assert_raise(TypeError) { JSON.generate({ bad_encode.new("\xFF".b) => 1 }, rfc8785: true) }
+  end
+
   def test_rfc8785_key_order_with_default_external_encoding
     # https://www.rfc-editor.org/rfc/rfc8785.html#section-3.2.3
     hash = { "\u20ac" => 1, "\r" => 2, "\ufb33" => 3, '1' => 4,
