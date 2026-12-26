@@ -15,6 +15,7 @@ import org.jruby.runtime.Block;
 import org.jruby.runtime.ThreadContext;
 import org.jruby.runtime.builtin.IRubyObject;
 import org.jruby.util.ByteList;
+import org.jruby.util.StringSupport;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -64,6 +65,17 @@ final class Utils {
         RubyClass klazz = info.jsonModule.get().getClass(className);
         RubyException excptn = (RubyException)klazz.newInstance(context, message, Block.NULL_BLOCK);
         return excptn.toThrowable();
+    }
+
+    /**
+     * Returns a parse error message that is valid UTF-8 even when the source
+     * text it quotes isn't, with U+FFFD in place of each invalid byte sequence.
+     *
+     * @return the message itself when it is already valid, otherwise a copy
+     */
+    static RubyString scrubMessage(ThreadContext context, RubyString message) {
+        if (message.scanForCodeRange() != StringSupport.CR_BROKEN) return message;
+        return (RubyString) message.scrub(context, Block.NULL_BLOCK);
     }
 
     static RubyException buildGeneratorError(ThreadContext context, IRubyObject invalidObject, RubyString message) {

@@ -998,7 +998,7 @@ public class Parser extends RubyObject {
             RubyString msg = context.runtime.newString("unexpected token at '")
                     .cat(data, absStart, Math.min(absEnd - absStart, 32))
                     .cat((byte)'\'');
-            return parseError(msg, null);
+            return parseError(Utils.scrubMessage(context, msg), null);
         }
 
         private RaiseException unexpectedToken(int absStart, int absEnd) {
