@@ -3,6 +3,7 @@
 ### Unreleased
 
 * Fix a buffer overflow in `JSON.generate` when the generated document size overflows `size_t`.
+* Fix `JSON.parse` and `JSON::ResumableParser` with `symbolize_names: true` raising `EncodingError` instead of `JSON::ParserError` for object keys that aren't valid UTF-8.
 
 ### 2026-12-22 (3.3.2)
 
