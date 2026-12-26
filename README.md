@@ -50,7 +50,7 @@ verbosely and nicely).
 
 ## Casting non native types
 
-JSON documents can only support Hashes, Arrays, Strings, Integers and Floats.
+JSON documents can only support Hashes, Arrays, Strings, Integers, Floats, `true`, `false` and `nil`.
 
 By default if you attempt to serialize something else, `JSON.generate` will
 search for a `#to_json` method on that object:
@@ -148,7 +148,7 @@ protocols, but not so good for humans to read. Fortunately there's also
 output:
 
 ```ruby
- puts JSON.pretty_generate([1, 2, {"a"=>3.141}, false, true, nil, 4..10])
+ puts JSON.pretty_generate([1, 2, {"a"=>3.141}, false, true, nil])
  [
    1,
    2,
@@ -157,15 +157,7 @@ output:
    },
    false,
    true,
-   null,
-   {
-     "json_class": "Range",
-     "data": [
-       4,
-       10,
-       false
-     ]
-   }
+   null
  ]
 ```
 
