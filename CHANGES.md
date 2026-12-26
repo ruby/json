@@ -9,6 +9,7 @@
 * Fix `JSON::ParserError` messages saying `EOF` when the unexpected character is a raw tab, newline, carriage return or NULL byte. Control characters in the quoted source text are now escaped as `JSON.generate` would, e.g. `'\t'` or `'\u0001'`.
 * JRuby: report control characters in strings, NULL bytes, unexpected characters, missing object keys and trailing data with the same messages and positions as the C extension.
 * Fix a crash when a parser's `symbolize_names` changes after it has cached object names. A `JSON::Parser::Config` or `JSON::ResumableParser` made with `allocate` now raises `TypeError` when used before `#initialize` has completed, and `JSON::Parser::Config#initialize` and `#initialize_copy` raise `TypeError` on a config that is already initialized.
+* Fix `JSON.parse` and `JSON::ResumableParser` with `symbolize_names: true` raising `EncodingError` instead of `JSON::ParserError` for object keys that aren't valid UTF-8.
 
 ### 2026-12-22 (3.3.2)
 
