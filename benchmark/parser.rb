@@ -50,6 +50,10 @@ benchmark_parsing "test from oj", <<~'JSON'
   "h":{"a":{"b":{"c":{"d":{"e":{"f":{"g":null}}}}}}},"i":[[[[[[[null]]]]]]]}
 JSON
 
+benchmark_parsing "3 names x 100 objects", JSON.dump(Array.new(100) { |i| { "result_type" => i, "notifications" => i, "coordinates" => i } })
+# More names than the C extension's table of object names holds, so a parse finds none of them there.
+benchmark_parsing "20,000 names", JSON.dump((0...20_000).to_h { |i| ["key#{i}", i] })
+
 benchmark_parsing "activitypub.json", File.read("#{__dir__}/data/activitypub.json")
 benchmark_parsing "twitter.json", File.read("#{__dir__}/data/twitter.json")
 benchmark_parsing "citm_catalog.json", File.read("#{__dir__}/data/citm_catalog.json")

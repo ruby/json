@@ -1,6 +1,9 @@
 #include "../json.h"
 #include "../vendor/fast_float_parser.h"
 #include "../simd/simd.h"
+#ifdef JSON_RACTOR_NAME_CACHE
+#include "ruby/ractor.h"
+#endif
 
 static VALUE mJSON, eNestingError, eParserError, Encoding_UTF_8;
 static VALUE CNaN, CInfinity, CMinusInfinity, JSON_empty_string;
@@ -62,9 +65,10 @@ static VALUE rb_str_to_interned_str(VALUE str)
 #include "ruby/util.h"
 #endif
 
-// Object names are likely to be repeated, and are frozen.
+// Object names inside arrays are likely to be repeated, and are frozen.
 // As such we can re-use them if we keep a cache of the ones we've seen so far,
-// and save much more expensive lookups into the global fstring table.
+// and save much more expensive lookups into the global fstring and symbol tables.
+// With JSON_RACTOR_NAME_CACHE, String object names use ractor_name_cache instead, and this cache holds only Symbols.
 // This cache implementation is deliberately simple, as we're optimizing for compactness,
 // to be able to fit safely on the stack.
 // As such, binary search into a sorted array gives a good tradeoff between compactness and
@@ -91,7 +95,7 @@ static void rvalue_cache_compact(rvalue_cache *cache)
 
 static rb_encoding *enc_utf8;
 
-#define JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH 55
+#define JSON_CACHED_NAME_MAX_LENGTH 55
 
 static inline VALUE build_interned_string(const char *str, const size_t length)
 {
@@ -123,7 +127,7 @@ static void rvalue_cache_insert_at(rvalue_cache *cache, int index, VALUE rstring
 ALWAYS_INLINE(static) int rstring_cache_memcmp(const char *str, const char *rptr, const size_t length)
 {
     // The libc memcmp has numerous complex optimizations, but in this particular case,
-    // we know the string is small (JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH), so being able to
+    // we know the string is small (JSON_CACHED_NAME_MAX_LENGTH), so being able to
     // inline a simpler memcmp outperforms calling the libc version.
     size_t i = 0;
 
@@ -163,6 +167,7 @@ ALWAYS_INLINE(static) int rstring_cache_cmp(const char *str, const size_t length
     }
 }
 
+#ifndef JSON_RACTOR_NAME_CACHE
 ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
 {
     int low = 0;
@@ -189,6 +194,7 @@ ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char 
     }
     return rstring;
 }
+#endif
 
 static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
 {
@@ -447,6 +453,10 @@ typedef struct JSON_ParserStateStruct {
     rvalue_stack *value_stack;
     json_frame_stack *frames;
     rvalue_cache name_cache;
+#ifdef JSON_RACTOR_NAME_CACHE
+    // The calling Ractor's table; NULL until the first cacheable String name of each parse call.
+    struct ractor_name_cache_struct *ractor_name_cache;
+#endif
     size_t in_array;
     size_t current_nesting;
     VALUE parser;
@@ -972,8 +982,187 @@ static inline bool json_string_cacheable_p(const char *string, size_t length)
     // Simple heuristics:
     //  - Common names aren't likely to be very long. So we just don't cache names above an arbitrary threshold.
     //  - If the first character isn't a letter, we're much less likely to see this string again.
-    return length <= JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH && rb_isalpha(string[0]);
+    return length <= JSON_CACHED_NAME_MAX_LENGTH && rb_isalpha(string[0]);
 }
+
+#ifdef JSON_RACTOR_NAME_CACHE
+// Interned String object names, kept across parses so that a repeated name is found here rather than in Ruby's
+// fstring table. One table per Ractor, in Ractor-local storage; a table has no lock, so only the GVL keeps two
+// threads from using it at once.
+// A name is kept on its second miss: its first miss records only its hash. A name seen once, such as an ID used as
+// a key, is then neither kept alive nor put in place of a kept name.
+// A table keeps up to JSON_RACTOR_NAME_CACHE_CAPA names alive, even when nothing else references them, until newer
+// names replace them, so they show up in heap dumps.
+// Set-associative: the name's hash selects a set of JSON_RACTOR_NAME_CACHE_WAYS slots, and a kept name replaces
+// the set's oldest entry, whether or not it was recently used. Each slot also keeps its name's hash, so that most
+// mismatches are rejected without reading the cached String.
+#define JSON_RACTOR_NAME_CACHE_WAYS 4
+#define JSON_RACTOR_NAME_CACHE_SET_BITS 8
+#define JSON_RACTOR_NAME_CACHE_SETS (1 << JSON_RACTOR_NAME_CACHE_SET_BITS)
+#define JSON_RACTOR_NAME_CACHE_CAPA (JSON_RACTOR_NAME_CACHE_SETS * JSON_RACTOR_NAME_CACHE_WAYS)
+typedef struct ractor_name_cache_set_struct {
+    uint64_t hashes[JSON_RACTOR_NAME_CACHE_WAYS]; // 0 in an empty slot: ractor_name_cache_hash never returns 0.
+    VALUE entries[JSON_RACTOR_NAME_CACHE_WAYS];
+} ractor_name_cache_set;
+
+typedef struct ractor_name_cache_struct {
+    ractor_name_cache_set sets[JSON_RACTOR_NAME_CACHE_SETS];
+    // Hashes of names that missed once and aren't kept, JSON_RACTOR_NAME_CACHE_WAYS per set; 0 in an empty slot.
+    uint64_t missed_once[JSON_RACTOR_NAME_CACHE_SETS][JSON_RACTOR_NAME_CACHE_WAYS];
+    uint8_t next_way[JSON_RACTOR_NAME_CACHE_SETS]; // The slot of each set that its next kept name replaces.
+    // The slot of each set's missed_once that its next first miss replaces.
+    uint8_t next_missed_once[JSON_RACTOR_NAME_CACHE_SETS];
+    VALUE owner; // The object holding this table, for write barriers.
+} ractor_name_cache;
+
+static void ractor_name_cache_mark(void *ptr)
+{
+    ractor_name_cache *cache = ptr;
+    for (int set = 0; set < JSON_RACTOR_NAME_CACHE_SETS; set++) {
+        for (int way = 0; way < JSON_RACTOR_NAME_CACHE_WAYS; way++) {
+            rb_gc_mark_movable(cache->sets[set].entries[way]);
+        }
+    }
+}
+
+static void ractor_name_cache_compact(void *ptr)
+{
+    ractor_name_cache *cache = ptr;
+    for (int set = 0; set < JSON_RACTOR_NAME_CACHE_SETS; set++) {
+        for (int way = 0; way < JSON_RACTOR_NAME_CACHE_WAYS; way++) {
+            cache->sets[set].entries[way] = rb_gc_location(cache->sets[set].entries[way]);
+        }
+    }
+    cache->owner = rb_gc_location(cache->owner);
+}
+
+static size_t ractor_name_cache_memsize(const void *ptr)
+{
+    return sizeof(ractor_name_cache);
+}
+
+// Not embeddable: JSON_ParserState points to the table, so the table must stay where it is even if the GC moves
+// the object holding it.
+static const rb_data_type_t JSON_Parser_ractor_name_cache_type = {
+    .wrap_struct_name = "JSON::Ext::Parser/ractor_name_cache",
+    .function = {
+        .dmark = ractor_name_cache_mark,
+        .dfree = RUBY_DEFAULT_FREE,
+        .dsize = ractor_name_cache_memsize,
+        .dcompact = ractor_name_cache_compact,
+    },
+    .flags = RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED,
+};
+
+static rb_ractor_local_key_t ractor_name_cache_key;
+
+static VALUE ractor_name_cache_new(void)
+{
+    ractor_name_cache *cache;
+    VALUE holder = TypedData_Make_Struct(0, ractor_name_cache, &JSON_Parser_ractor_name_cache_type, cache);
+    cache->owner = holder;
+    return holder;
+}
+
+// Returns the calling Ractor's table, creating it on first use.
+NOINLINE(static) ractor_name_cache *ractor_name_cache_get(void)
+{
+    VALUE holder;
+    if (!rb_ractor_local_storage_value_lookup(ractor_name_cache_key, &holder)) {
+        holder = ractor_name_cache_new();
+        rb_ractor_local_storage_value_set(ractor_name_cache_key, holder);
+    }
+    return RTYPEDDATA_DATA(holder);
+}
+
+#define JSON_RACTOR_NAME_CACHE_MULTIPLIER 0x9E3779B97F4A7C15ULL
+
+// Mixes up to 8 bytes of a name, packed into one 64-bit word, into its hash.
+static inline uint64_t ractor_name_cache_mix(uint64_t hash, uint64_t bytes)
+{
+    return (((hash << 5) | (hash >> 59)) ^ bytes) * JSON_RACTOR_NAME_CACHE_MULTIPLIER;
+}
+
+// Hashes every byte of a name, and its length; never returns 0.
+// json_parser_test.rb has names chosen for this hash's values on little-endian machines: EQUAL_HASH_NAMES and
+// ZERO_HASH_NAME. If the hash changes, the tests that use them still pass but no longer test equal or zero hashes.
+static inline uint64_t ractor_name_cache_hash(const char *str, size_t length)
+{
+    uint64_t hash = length;
+    if (length >= 8) {
+        const char *last = str + length - 8;
+        uint64_t bytes;
+        for (; str < last; str += 8) {
+            memcpy(&bytes, str, 8);
+            hash = ractor_name_cache_mix(hash, bytes);
+        }
+        memcpy(&bytes, last, 8);
+        hash = ractor_name_cache_mix(hash, bytes);
+    } else if (length >= 4) {
+        uint32_t head, tail;
+        memcpy(&head, str, 4);
+        memcpy(&tail, str + length - 4, 4);
+        hash = ractor_name_cache_mix(hash, ((uint64_t)tail << 32) | head);
+    } else {
+        // At least 1 byte: json_string_cacheable_p requires a leading letter.
+        uint64_t bytes = (uint64_t)(unsigned char)str[0]
+            | ((uint64_t)(unsigned char)str[length >> 1] << 8)
+            | ((uint64_t)(unsigned char)str[length - 1] << 16);
+        hash = ractor_name_cache_mix(hash, bytes);
+    }
+    return hash | 1;
+}
+
+// Returns whether the set records an earlier miss of the name with this hash, and clears that record; otherwise
+// records this miss in place of the set's oldest record and returns false.
+static inline bool ractor_name_cache_missed_before(ractor_name_cache *cache, uint32_t set_index, uint64_t hash)
+{
+    uint64_t *missed_once = cache->missed_once[set_index];
+    for (int slot = 0; slot < JSON_RACTOR_NAME_CACHE_WAYS; slot++) {
+        if (missed_once[slot] == hash) {
+            missed_once[slot] = 0;
+            return true;
+        }
+    }
+    int slot = cache->next_missed_once[set_index];
+    cache->next_missed_once[set_index] = (slot + 1) % JSON_RACTOR_NAME_CACHE_WAYS;
+    missed_once[slot] = hash;
+    return false;
+}
+
+// Returns the interned String for a name, from the calling Ractor's table when it holds the name, otherwise from
+// Ruby's fstring table.
+static inline VALUE ractor_name_cache_fetch(JSON_ParserState *state, const char *str, size_t length)
+{
+    if (RB_UNLIKELY(!state->ractor_name_cache)) {
+        state->ractor_name_cache = ractor_name_cache_get();
+    }
+    ractor_name_cache *cache = state->ractor_name_cache;
+
+    JSON_ASSERT(length > 0 && length <= JSON_CACHED_NAME_MAX_LENGTH);
+    uint64_t hash = ractor_name_cache_hash(str, length);
+    uint32_t set_index = (uint32_t)(hash >> (64 - JSON_RACTOR_NAME_CACHE_SET_BITS));
+    ractor_name_cache_set *set = &cache->sets[set_index];
+    for (int way = 0; way < JSON_RACTOR_NAME_CACHE_WAYS; way++) {
+        if (set->hashes[way] == hash) {
+            VALUE entry = set->entries[way];
+            if (rstring_cache_cmp(str, length, entry) == 0) {
+                return entry;
+            }
+        }
+    }
+
+    VALUE entry = build_interned_string(str, length);
+    if (!ractor_name_cache_missed_before(cache, set_index, hash)) {
+        return entry;
+    }
+    int way = cache->next_way[set_index];
+    cache->next_way[set_index] = (way + 1) % JSON_RACTOR_NAME_CACHE_WAYS;
+    RB_OBJ_WRITE(cache->owner, &set->entries[way], entry);
+    set->hashes[way] = hash;
+    return entry;
+}
+#endif
 
 static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserConfig *config, const char *string, const char *stringEnd, bool is_name)
 {
@@ -981,16 +1170,19 @@ static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserCon
     bool symbolize = is_name && config->symbolize_names;
     size_t bufferSize = stringEnd - string;
 
-    if (is_name && state->in_array && RB_LIKELY(json_string_cacheable_p(string, bufferSize))) {
-        VALUE cached_key;
+    if (is_name && RB_LIKELY(json_string_cacheable_p(string, bufferSize))) {
         if (RB_UNLIKELY(symbolize)) {
-            cached_key = rsymbol_cache_fetch(&state->name_cache, string, bufferSize);
+            if (state->in_array) {
+                return rsymbol_cache_fetch(&state->name_cache, string, bufferSize);
+            }
         } else {
-            cached_key = rstring_cache_fetch(&state->name_cache, string, bufferSize);
-        }
-
-        if (RB_LIKELY(cached_key)) {
-            return cached_key;
+#ifdef JSON_RACTOR_NAME_CACHE
+            return ractor_name_cache_fetch(state, string, bufferSize);
+#else
+            if (state->in_array) {
+                return rstring_cache_fetch(&state->name_cache, string, bufferSize);
+            }
+#endif
         }
     }
 
@@ -2742,6 +2934,10 @@ static VALUE cResumableParser_parse(VALUE self)
     }
 
     parser->complete = rb_protect(json_parse_any_resumable_safe, (VALUE)&args, &status);
+#ifdef JSON_RACTOR_NAME_CACHE
+    // The next call may come from another Ractor, which has its own table.
+    parser->state.ractor_name_cache = NULL;
+#endif
 
     if (status) {
         parser->complete = true; // a parse error is considered complete
@@ -3032,6 +3228,9 @@ void Init_parser(void)
 {
 #ifdef HAVE_RB_EXT_RACTOR_SAFE
     rb_ext_ractor_safe(true);
+#endif
+#ifdef JSON_RACTOR_NAME_CACHE
+    ractor_name_cache_key = rb_ractor_local_storage_value_newkey();
 #endif
 
 #undef rb_intern

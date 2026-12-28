@@ -1209,7 +1209,199 @@ class JSONParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_object_names_across_parses
+    names = ["a", "ab", "abc", "abcd", "abcdefg", "abcdefgh", "abcdefghi", "abcdefghijklmnop", "abcdefghijklmnopq", "a" * 55]
+    # Pairs with equal first 8 bytes and equal last 8 bytes, so that only their middle bytes tell them apart.
+    names += ["abcdefgh_X_ijklmnop", "abcdefgh_Y_ijklmnop", "customer_AAAA_shipping_addr", "customer_BBBB_shipping_addr"]
+    3.times do
+      (names + names.reverse).each do |name|
+        assert_same(-name, parse(%({"#{name}": 1})).keys.first)
+        assert_same(-name, parse(%([{"#{name}": 1}])).first.keys.first)
+      end
+    end
+  end
+
+  # On a little-endian machine, two names with the same ractor_name_cache_hash (parser.c), and a name whose hash is 0
+  # before that function sets its lowest bit. If the hash changes, the tests that use them still pass but no longer
+  # test equal or zero hashes: find new names with these properties.
+  EQUAL_HASH_NAMES = ["collisionAAAAAAA", "fvxdulqfAiBY_9-7"].freeze
+  ZERO_HASH_NAME = 'offmurhzp#@dUh7q'
+
+  def test_object_names_with_equal_hashes
+    omit "names chosen for a little-endian machine" unless little_endian?
+
+    2.times do
+      EQUAL_HASH_NAMES.each { |name| assert_equal [name], parse(%({"#{name}": 1})).keys }
+      EQUAL_HASH_NAMES.reverse_each { |name| assert_equal [name], parse(%({"#{name}": 1})).keys }
+    end
+    assert_equal EQUAL_HASH_NAMES, parse(JSON.generate(EQUAL_HASH_NAMES.to_h { |name| [name, 1] })).keys
+  end
+
+  def test_object_name_with_zero_hash
+    omit "name chosen for a little-endian machine" unless little_endian?
+    omit "needs fork and Ractors" unless defined?(Ractor) && Process.respond_to?(:fork)
+
+    # A new Ractor's table is empty, so the name's set has empty slots.
+    pid = fork do
+      Warning[:experimental] = false
+      ractor = Ractor.new(ZERO_HASH_NAME) { |name| JSON.parse(%({"#{name}": 1})).keys }
+      keys = ractor.respond_to?(:value) ? ractor.value : ractor.take
+      puts "Expected: #{[ZERO_HASH_NAME].inspect}", "Actual: #{keys.inspect}" unless keys == [ZERO_HASH_NAME]
+      exit(keys == [ZERO_HASH_NAME])
+    end
+    _, status = Process.waitpid2(pid)
+    assert_predicate status, :success?
+  end
+
+  def test_object_names_kept_across_parses
+    omit "no object name table kept across parses" unless ractor_name_cache_expected?
+
+    parse_names(200, sightings: 1) { |i| "once_name_#{i}" }
+    assert_equal 0, live_names(/\Aonce_name_\d+\z/), "names seen once are kept"
+    parse_names(200) { |i| "kept_name_#{i}" }
+    assert_equal 200, live_names(/\Akept_name_\d+\z/), "names seen twice aren't kept"
+    parse_names(5000, sightings: 1) { |i| "flood_once_name_#{i}" }
+    assert_equal 200, live_names(/\Akept_name_\d+\z/), "names seen once replace kept names"
+    parse_names(5000) { |i| "flood_name_#{i}" }
+    assert_equal 1024, live_names(/\Aflood_name_\d+\z/), "the table doesn't keep exactly 1024 names"
+    assert_equal 0, live_names(/\Akept_name_\d+\z/), "names aren't replaced"
+  end
+
+  def test_object_names_kept_only_when_short_and_plain
+    omit "no object name table kept across parses" unless ractor_name_cache_expected?
+
+    parse_names(200) { |i| format("long_name_%045d", i) }
+    assert_equal 200, live_names(/\Along_name_\d{45}\z/), "names of 55 bytes aren't kept"
+    parse_names(200) { |i| format("longer_name_%044d", i) }
+    assert_equal 0, live_names(/\Alonger_name_\d{44}\z/), "names of 56 bytes are kept"
+    parse_names(200) { |i| "_underscore_name_#{i}" }
+    assert_equal 0, live_names(/\A_underscore_name_\d+\z/), "names that start with an underscore are kept"
+    parse_names(200) { |i| "#{i}_digit_name" }
+    assert_equal 0, live_names(/\A\d+_digit_name\z/), "names that start with a digit are kept"
+    parse_names(200) { |i| "escaped\\u005fname_#{i}" }
+    assert_equal 0, live_names(/\Aescaped_name_\d+\z/), "names with an escape are kept"
+    parse_names(200, symbolize_names: true) { |i| "symbol_name_#{i}" }
+    assert_equal 0, live_names(/\Asymbol_name_\d+\z/), "symbolized names are kept as Strings"
+  end
+
+  def test_object_names_with_compaction
+    omit "GC compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
+
+    names = Array.new(200) { |i| "compacted_name_#{i}" }
+    json = JSON.generate(names.to_h { |name| [name, 1] })
+    2.times { parse(json) }
+    compact_heap
+    keys = parse(json).keys
+    assert(keys.zip(names).all? { |key, name| key.equal?(-name) }, "keys aren't the interned names after compaction")
+
+    # Names parsed once before, so that the parse adds them to the table after the heap is compacted mid-parse.
+    late_names = Array.new(200) { |i| "late_compacted_name_#{i}" }
+    late_json = JSON.generate(late_names.to_h { |name| [name, 1] })
+    parse(late_json)
+    compacted = false
+    keys = parse(late_json, on_load: ->(value) {
+      unless compacted
+        compacted = true
+        compact_heap
+      end
+      value
+    }).keys
+    assert(keys.zip(late_names).all? { |key, name| key.equal?(-name) }, "keys aren't the interned names after compaction during a parse")
+    keys = parse(late_json).keys
+    assert(keys.zip(late_names).all? { |key, name| key.equal?(-name) }, "keys aren't the interned names after compaction during an earlier parse")
+  end
+
+  def test_object_names_with_minor_gc
+    omit "GC consistency checks are not supported" unless GC.respond_to?(:verify_internal_consistency)
+    # rake valgrind can't read valgrind's report on a separate Ruby process.
+    omit "no separate process under rake valgrind" if ENV["RUBY_MEMCHECK_RUNNING"]
+
+    # A separate process, so that GC.verify_internal_consistency checks a heap without other tests' objects.
+    assert_separately([], <<~'RUBY')
+      require "json"
+      old_json = JSON.generate(Array.new(600) { |i| ["old_name_#{i}", i] }.to_h)
+      2.times { JSON.parse(old_json) }
+      4.times { GC.start }
+      names = Array.new(400) { |i| "young_name_#{i}" }
+      json = JSON.generate(names.to_h { |name| [name, 1] })
+      2.times { JSON.parse(json) }
+      GC.start(full_mark: false)
+      GC.verify_internal_consistency
+      keys = JSON.parse(json).keys
+      assert(keys.zip(names).all? { |key, name| key.equal?(-name) }, "keys aren't the interned names after a minor GC")
+    RUBY
+  end
+
+  def test_object_names_in_threads
+    # More names than the table holds, and a thread switch after each value, so that threads replace each other's names.
+    expected = 4.times.map do |id|
+      Array.new(400) { |i| { "thread_#{id}_name_#{i}" => i, "shared_name" => id } }
+    end
+    threads = expected.map do |document|
+      json = JSON.generate(document)
+      Thread.new { Array.new(5) { parse(json, on_load: ->(value) { Thread.pass; value }) } }
+    end
+    threads.zip(expected) do |thread, document|
+      thread.value.each { |parsed| assert_equal document, parsed }
+    end
+  end
+
+  def test_object_names_in_nested_parse
+    outer = Array.new(300) { |i| { "outer_name_#{i}" => i } }
+    inner = Array.new(300) { |i| { "inner_name_#{i}" => i } }
+    inner_json = JSON.generate(inner)
+    nested = []
+    parsed = parse(JSON.generate(outer), on_load: ->(value) {
+      nested << parse(inner_json) if value.is_a?(Hash) && nested.size < 5
+      value
+    })
+    assert_equal outer, parsed
+    assert_equal [inner] * 5, nested
+  end
+
+  def test_symbolize_names_repeated_in_array
+    assert_equal [{ aa: 1, ab: 2 }, { aa: 3, ab: 4 }], parse('[{"aa":1,"ab":2},{"aa":3,"ab":4}]', symbolize_names: true)
+  end
+
   private
+
+  def ractor_name_cache_expected?
+    RUBY_ENGINE == "ruby" && Gem::Version.new(RUBY_VERSION) >= Gem::Version.new("3.0.1")
+  end
+
+  # Parses count object names, the block giving the ith as it is written in JSON, each in sightings JSON.parse calls in
+  # a row. Runs on a thread that then ends, so that no stale reference to a name stays on a stack the GC scans.
+  def parse_names(count, sightings: 2, **options, &name)
+    Thread.new do
+      count.times do |i|
+        json = %({"#{name.call(i)}": 1})
+        sightings.times { JSON.parse(json, **options) }
+      end
+      nil
+    end.join
+  end
+
+  # Counts the Strings whose bytes match pattern after a full GC, whatever their encoding. The list is taken before
+  # matching, so that the copies String#b makes aren't counted.
+  def live_names(pattern)
+    3.times { GC.start }
+    ObjectSpace.each_object(String).to_a.count { |string| string.b.match?(pattern) }
+  end
+
+  # Moves the heap's objects, or omits the test where the platform can't.
+  def compact_heap
+    begin
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+    rescue ArgumentError # Before Ruby 3.2, expand_heap: was named double_heap:.
+      GC.verify_compaction_references(double_heap: true, toward: :empty)
+    end
+  rescue NotImplementedError
+    omit "GC compaction is not supported on this platform"
+  end
+
+  def little_endian?
+    [1].pack("S") == [1].pack("v")
+  end
 
   def assert_parse_float(float_str)
     assert_equal Float(float_str), JSON.parse(float_str)

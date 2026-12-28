@@ -741,7 +741,7 @@ public class Parser extends RubyObject {
                     off = decoded.begin();
                     len = decoded.realSize();
                 }
-                // Same as the C extension.
+                // Only names inside arrays: elsewhere a name is unlikely to repeat within one parse.
                 if (inArray > 0 && len > 0 && len <= KEY_CACHE_MAX_ENTRY_LENGTH && isLetter(buf[off])) {
                     return cachedKey(buf, off, len);
                 }
