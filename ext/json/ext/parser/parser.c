@@ -690,6 +690,15 @@ static VALUE build_parse_error_message(const char *format, JSON_ParserState *sta
                 fragment = json_str_scrub(fragment);
             }
             ptr = StringValueCStr(fragment);
+        } else {
+            // The cursor is on a character that ends the fragment, e.g. a raw
+            // tab inside a string. Show it escaped, this isn't EOF.
+            switch (*cursor) {
+                case '\0': ptr = "'\\0'"; break;
+                case '\t': ptr = "'\\t'"; break;
+                case '\n': ptr = "'\\n'"; break;
+                case '\r': ptr = "'\\r'"; break;
+            }
         }
     }
 

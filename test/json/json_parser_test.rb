@@ -973,6 +973,22 @@ class JSONParserTest < Test::Unit::TestCase
     assert_equal "unexpected character: '\u{FFFD}]'", error.message
   end
 
+  def test_parse_error_snippet_control_characters
+    omit "JRuby's parser words its messages differently" if RUBY_ENGINE == "jruby"
+
+    {
+      "\"a\tb\"" => "invalid ASCII control character in string: '\\t' at line 1 column 3",
+      "\"a\nb\"" => "invalid ASCII control character in string: '\\n' at line 1 column 3",
+      "\"a\rb\"" => "invalid ASCII control character in string: '\\r' at line 1 column 3",
+      "\"a\0b\"" => "invalid ASCII control character in string: '\\0' at line 1 column 3",
+      "[\0]" => "unexpected NULL byte: '\\0' at line 1 column 2",
+      "{\0}" => "expected object key, got '\\0' at line 1 column 2",
+    }.each do |json, message|
+      error = assert_raise(JSON::ParserError) { JSON.parse(json) }
+      assert_equal message, error.message, json.inspect
+    end
+  end
+
   def test_parse_error_json_path
     assert_parse_error_at "$", "xyz"
     assert_parse_error_at "$.a", '{"a": xyz}'
