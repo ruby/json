@@ -575,7 +575,8 @@ public final class Generator {
             final GeneratorState state = session.getState(context);
 
             if (!state.getAllowDuplicateKey()) {
-                IRubyObject args[] = new IRubyObject[]{hash};
+                IRubyObject asJSON = state.strict() ? state.as_json_get(context) : context.nil;
+                IRubyObject args[] = new IRubyObject[]{hash, asJSON};
                 info.jsonModule.get().callMethod(context, "on_mixed_keys_hash", args);
             }
         }

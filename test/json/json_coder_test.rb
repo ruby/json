@@ -64,6 +64,24 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal "Integer not allowed as object key in JSON", error.message
   end
 
+  def test_json_coder_converted_key_collision
+    coder = JSON::Coder.new { |object, _is_key| "n#{object}" }
+
+    [{ 1 => 1, "n1" => 2 }, { "n1" => 1, 1 => 2 }, { 1 => 1, n1: 2 }].each do |hash|
+      error = assert_raise(JSON::GeneratorError) { coder.dump(hash) }
+      assert_equal %(detected duplicate key "n1" in #{hash.inspect}), error.message
+    end
+
+    assert_equal %({"n1":1,"1":2}), coder.dump({ 1 => 1, "1" => 2 })
+    assert_equal %({"1":1,"n1":2}), coder.dump({ "1" => 1, 1 => 2 })
+
+    coder = JSON::Coder.new { |_object, _is_key| :a }
+    assert_raise(JSON::GeneratorError) { coder.dump({ 1 => 1, 2 => 2 }) }
+
+    coder = JSON::Coder.new(allow_duplicate_key: true) { |_object, _is_key| "a" }
+    assert_equal %({"a":1,"a":2}), coder.dump({ 1 => 1, 2 => 2 })
+  end
+
   def test_json_coder_ascii_only_binary_key
     coder = JSON::Coder.new { |obj| obj.to_s.upcase }
     assert_equal '{"abc":"def"}', coder.dump({ "abc".b => "def".b })

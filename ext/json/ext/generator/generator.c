@@ -993,7 +993,8 @@ json_inspect_hash_with_mixed_keys(struct hash_foreach_arg *arg)
 
     JSON_Generator_State *state = arg->data->state;
     if (!state->allow_duplicate_key) {
-        rb_funcall(mJSON, rb_intern("on_mixed_keys_hash"), 1, arg->hash);
+        VALUE as_json = state->strict && RTEST(state->as_json) ? state->as_json : Qnil;
+        rb_funcall(mJSON, rb_intern("on_mixed_keys_hash"), 2, arg->hash, as_json);
     }
 }
 
@@ -1030,7 +1031,7 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
   start:
     switch (key_type) {
         case T_STRING:
-            if (RB_UNLIKELY(arg->first_key_type != T_STRING)) {
+            if (RB_UNLIKELY(arg->first_key_type != T_STRING || as_json_called)) {
                 json_inspect_hash_with_mixed_keys(arg);
             }
 
@@ -1041,7 +1042,7 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
             }
             break;
         case T_SYMBOL:
-            if (RB_UNLIKELY(arg->first_key_type != T_SYMBOL)) {
+            if (RB_UNLIKELY(arg->first_key_type != T_SYMBOL || as_json_called)) {
                 json_inspect_hash_with_mixed_keys(arg);
             }
 

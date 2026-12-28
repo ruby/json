@@ -656,12 +656,12 @@ module JSON
                 if ::String == key.class || ::Symbol == key.class
                   key_type = key.class
                 elsif !state.allow_duplicate_key?
-                  JSON.send(:on_mixed_keys_hash, hash)
+                  JSON.send(:on_mixed_keys_hash, hash, state.strict? && state.as_json)
                 end
               else
                 if key_type && !state.allow_duplicate_key? && key_type != key.class
                   key_type = nil # stop checking
-                  JSON.send(:on_mixed_keys_hash, hash)
+                  JSON.send(:on_mixed_keys_hash, hash, state.strict? && state.as_json)
                 end
                 result << delim
               end

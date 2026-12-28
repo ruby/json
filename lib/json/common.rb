@@ -111,9 +111,11 @@ module JSON
     private
 
     # Called from the extension when a hash has both string and symbol keys
-    def on_mixed_keys_hash(hash)
+    def on_mixed_keys_hash(hash, as_json = nil)
       set = {}
       hash.each_key do |key|
+        # as_json decides the name of a key that isn't a String or Symbol
+        key = as_json.call(key, true) if as_json && !(String === key || Symbol === key)
         key_str = key.to_s
 
         if set[key_str]
