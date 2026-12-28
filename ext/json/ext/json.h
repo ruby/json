@@ -8,6 +8,9 @@
 #ifndef HAVE_RB_LEN_T
 typedef long rb_len_t;
 #endif
+#ifndef RB_LEN_MAX
+# define RB_LEN_MAX LONG_MAX
+#endif
 #ifndef FIX2LEN
 # define FIX2LEN FIX2LONG
 #endif
