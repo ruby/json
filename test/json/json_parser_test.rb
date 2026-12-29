@@ -517,6 +517,65 @@ class JSONParserTest < Test::Unit::TestCase
       parse('{"foo":"bar", "baz":"quux"}', symbolize_names: true))
   end
 
+  # The C extension's name cache: JSON_NAME_CACHE_SETS and JSON_NAME_CACHE_MAX_LENGTH in
+  # ext/json/ext/parser/parser.c.
+  NAME_CACHE_SETS = 64
+  NAME_CACHE_MAX_LENGTH = 55
+
+  def test_object_names_in_arrays
+    names = ["a", "aa", "ab", "abb", "aXc", "aYc", "abcd", "abcdefg", "abcdefgh", "abcdefghi", "abcdefghijklmnop", "abcdefghijklmnopq", "a" * NAME_CACHE_MAX_LENGTH]
+    document = [names.to_h { |name| [name, name] }] * 3 + [names.reverse.to_h { |name| [name, name] }] * 3
+    json = JSON.generate(document)
+
+    parsed = parse(json)
+    assert_equal document, parsed
+    parsed.each { |object| object.each_key { |name| assert_same(-name, name) } }
+    assert_equal document.map { |object| object.transform_keys(&:to_sym) }, parse(json, symbolize_names: true)
+  end
+
+  def test_object_names_in_arrays_that_differ_only_in_length
+    # Families of names made of a repeated letter or pair of letters, such as "q", "qq"
+    # and "qqqqqqqqq": each name in a family starts with every shorter one, so only their
+    # lengths tell them apart. Among this many families, some names of the same family
+    # share a set in the name cache. Each family is parsed longest first as well as
+    # shortest first, so that a shorter name is also looked up after a longer name in its
+    # set has been cached.
+    letters = [*"a".."z", *"A".."Z"]
+    families = letters.map { |c| [1, 2, 3, *8..16].map { |n| c * n } } +
+      letters.product(letters).map { |c, d| [8, 10, 12, 14, 16].map { |n| (c + d) * (n / 2) } }
+    families.each do |names|
+      [names, names.reverse].each do |order|
+        assert_parses_object_names (order + order.reverse).map { |name| { name => name } }
+      end
+    end
+  end
+
+  def test_object_names_in_arrays_that_differ_in_one_byte
+    # For each length a cached name can have, and each byte but the first, names that
+    # differ only in that byte. Each group has more names than the name cache has sets, so
+    # some names of each group share a set, whatever the hash. A cached name starts with a
+    # letter, so too few names differ only in their first byte to fill a group.
+    bytes = [*"!".."~"] - ['"', "\\"]
+    (2..NAME_CACHE_MAX_LENGTH).each do |length|
+      (1...length).each do |position|
+        names = bytes.first(NAME_CACHE_SETS + 1).map { |byte| ("a" * length).tap { |name| name[position] = byte } }
+        assert_parses_object_names names.map { |name| { name => name } } * 2
+      end
+    end
+  end
+
+  def test_object_names_in_arrays_beyond_cache_capacity
+    # More names than the parser's name cache holds, repeated in a cycle, so that its sets
+    # fill up.
+    document = Array.new(3) { (0...400).to_h { |i| ["field_#{i}", i] } }
+    json = JSON.generate(document)
+
+    parsed = parse(json)
+    assert_equal document, parsed
+    parsed.each { |object| object.each_key { |name| assert_same(-name, name) } }
+    assert_equal document.map { |object| object.transform_keys(&:to_sym) }, parse(json, symbolize_names: true)
+  end
+
   def test_freeze
     assert_predicate parse('{}', freeze: true), :frozen?
     assert_predicate parse('[]', freeze: true), :frozen?
@@ -1226,6 +1285,12 @@ class JSONParserTest < Test::Unit::TestCase
   end
 
   private
+
+  def assert_parses_object_names(document)
+    json = JSON.generate(document)
+    assert_equal document, parse(json)
+    assert_equal document.map { |object| object.transform_keys(&:to_sym) }, parse(json, symbolize_names: true)
+  end
 
   def assert_parse_float(float_str)
     assert_equal Float(float_str), JSON.parse(float_str)

@@ -6,6 +6,7 @@
 * Fix `JSON::ParserError` messages containing invalid UTF-8 when the source does. The quoted source text now has U+FFFD in place of each invalid byte sequence.
 * Fix `JSON::Coder` passing `false` as the second block argument for Hash keys that aren't valid UTF-8 strings.
 * Fix a crash when a parser's `symbolize_names` changes after it has cached object names. A `JSON::Parser::Config` or `JSON::ResumableParser` made with `allocate` now raises `TypeError` when used before `#initialize` has completed, and `JSON::Parser::Config#initialize` and `#initialize_copy` raise `TypeError` on a config that is already initialized.
+* C extension: speed up parsing arrays of objects that repeat names. The parser's name cache now holds up to 256 names and finds them by hash. About 10% faster on `twitter.json`, and a third faster with `symbolize_names`. Arrays of small objects with only a few distinct names may parse a few percent slower, and `JSON.parse` uses about 1.6 KB more C stack per call.
 
 ### 2026-12-22 (3.3.2)
 
