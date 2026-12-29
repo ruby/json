@@ -48,6 +48,15 @@ module JSON
         (false == value || true == value || nil == value || String === value || Symbol === value || Array === value || Hash === value || Integer === value || Float === value || Fragment === value)
       end
 
+      def self.strict_object_to_json(value, state) # :nodoc:
+        if (as_json = state.as_json)
+          value = as_json.call(value, false)
+          return value.to_json(state) if native_type?(value)
+          raise GeneratorError.new("#{value.class} returned by #{as_json} not allowed in JSON", value)
+        end
+        raise GeneratorError.new("#{value.class} not allowed in JSON", value)
+      end
+
       def self.string_to_json(original, state, args, as_json_allowed) # :nodoc:
         string = original
 
@@ -470,6 +479,8 @@ module JSON
           if @indent.empty? and @space.empty? and @space_before.empty? and @object_nl.empty? and @array_nl.empty? and
               !@ascii_only and !@script_safe and @max_nesting == 0 and (!@strict || Symbol === obj) and !@sort_keys
             result = generate_json(obj, ''.dup)
+          elsif @strict && !Generator.native_type?(obj)
+            result = Generator.strict_object_to_json(obj, self)
           elsif obj.respond_to?(:to_json)
             result = obj.to_json(self)
           else
@@ -593,18 +604,7 @@ module JSON
           def to_json(state = nil, *)
             state = State.from_state(state) if state
             if state&.strict?
-              value = self
-              if state.strict? && !Generator.native_type?(value)
-                if state.as_json
-                  value = state.as_json.call(value, false)
-                  unless Generator.native_type?(value)
-                    raise GeneratorError.new("#{value.class} returned by #{state.as_json} not allowed in JSON", value)
-                  end
-                  value.to_json(state)
-                else
-                  raise GeneratorError.new("#{value.class} not allowed in JSON", value)
-                end
-              end
+              Generator.strict_object_to_json(self, state) unless Generator.native_type?(self)
             else
               to_s.to_json
             end
