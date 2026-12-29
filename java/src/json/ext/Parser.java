@@ -55,6 +55,7 @@ public class Parser extends RubyObject {
     private boolean freeze;
     private RubyProc onLoadProc;
     private RubyClass decimalClass;
+    private boolean initialized;
     BiFunction<ThreadContext, ByteList, IRubyObject> decimalFactory;
 
     private static final int DEFAULT_MAX_NESTING = 100;
@@ -102,6 +103,9 @@ public class Parser extends RubyObject {
     public IRubyObject initialize(ThreadContext context, IRubyObject options) {
         checkFrozen();
         Ruby runtime = context.runtime;
+        if (initialized) {
+            throw runtime.newTypeError("already initialized parser config");
+        }
 
         OptionsReader opts   = new OptionsReader(context, options);
         this.maxNesting      = opts.getInt("max_nesting", DEFAULT_MAX_NESTING);
@@ -123,6 +127,7 @@ public class Parser extends RubyObject {
         setDecimalFactory(runtime);
 
         opts.ensureEmpty();
+        this.initialized = true;
 
         return this;
     }
@@ -140,6 +145,10 @@ public class Parser extends RubyObject {
     @JRubyMethod
     public IRubyObject initialize_copy(ThreadContext context, IRubyObject vOrig) {
         checkFrozen();
+        if (vOrig == this) return this;
+        if (initialized) {
+            throw context.runtime.newTypeError("already initialized parser config");
+        }
         if (!(vOrig instanceof Parser)) {
             throw context.runtime.newTypeError(vOrig, getType());
         }
@@ -156,6 +165,7 @@ public class Parser extends RubyObject {
         this.onLoadProc = orig.onLoadProc;
         this.decimalClass = orig.decimalClass;
         setDecimalFactory(context.runtime);
+        this.initialized = orig.initialized;
         return this;
     }
 
@@ -192,6 +202,9 @@ public class Parser extends RubyObject {
      */
     @JRubyMethod
     public IRubyObject parse(ThreadContext context, IRubyObject source) {
+        if (!initialized) {
+            throw context.runtime.newTypeError("uninitialized parser config");
+        }
         // Like rb_str_new_frozen in parser.c: the caller's string becomes shared, so mutating it during parsing
         // (e.g. from a decimal_class callback) copies its bytes instead of changing the ones being parsed.
         RubyString frozenSource = convertEncoding(context, source.convertToString()).newFrozen();
