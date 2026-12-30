@@ -229,7 +229,8 @@ public class Parser extends RubyObject {
     }
 
     private IRubyObject createCustomDecimal(final ThreadContext context, final ByteList num) {
-        return decimalClass.newInstance(context, context.runtime.newString(num), Block.NULL_BLOCK);
+        // The constructor may keep the string after the parser reuses its numeric view.
+        return decimalClass.newInstance(context, context.runtime.newString(num.dup()), Block.NULL_BLOCK);
     }
 
     /**
