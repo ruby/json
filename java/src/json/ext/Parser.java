@@ -123,7 +123,8 @@ public class Parser extends RubyObject {
         this.freeze          = opts.getBool("freeze", false);
         this.onLoadProc      = opts.getProc("on_load");
 
-        this.decimalClass    = opts.getClass("decimal_class", null);
+        RubyClass decimals = opts.getClass("decimal_class", null);
+        this.decimalClass = decimals == runtime.getFloat() ? null : decimals;
         setDecimalFactory(runtime);
 
         opts.ensureEmpty();
@@ -137,6 +138,8 @@ public class Parser extends RubyObject {
             this.decimalFactory = this::createFloat;
         } else if (decimalClass == runtime.getClass("BigDecimal")) {
             this.decimalFactory = this::createBigDecimal;
+        } else if (decimalClass == runtime.getRational()) {
+            this.decimalFactory = this::createRational;
         } else {
             this.decimalFactory = this::createCustomDecimal;
         }
@@ -218,6 +221,11 @@ public class Parser extends RubyObject {
     private IRubyObject createBigDecimal(final ThreadContext context, final ByteList num) {
         final Ruby runtime = context.runtime;
         return runtime.getKernel().callMethod(context, "BigDecimal", runtime.newString(num));
+    }
+
+    private IRubyObject createRational(final ThreadContext context, final ByteList num) {
+        final Ruby runtime = context.runtime;
+        return runtime.getKernel().callMethod(context, "Rational", runtime.newString(num));
     }
 
     private IRubyObject createCustomDecimal(final ThreadContext context, final ByteList num) {
