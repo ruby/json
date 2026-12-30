@@ -208,21 +208,41 @@ module JSON
         end
 
         # This string is used to indent levels in the JSON text.
-        attr_accessor :indent
+        attr_reader :indent
+
+        def indent=(value)
+          @indent = string_config(:indent, value)
+        end
 
         # This string is used to insert a space between the tokens in a JSON
         # string.
-        attr_accessor :space
+        attr_reader :space
+
+        def space=(value)
+          @space = string_config(:space, value)
+        end
 
         # This string is used to insert a space before the ':' in JSON objects.
-        attr_accessor :space_before
+        attr_reader :space_before
+
+        def space_before=(value)
+          @space_before = string_config(:space_before, value)
+        end
 
         # This string is put at the end of a line that holds a JSON object (or
         # Hash).
-        attr_accessor :object_nl
+        attr_reader :object_nl
+
+        def object_nl=(value)
+          @object_nl = string_config(:object_nl, value)
+        end
 
         # This string is put at the end of a line that holds a JSON array.
-        attr_accessor :array_nl
+        attr_reader :array_nl
+
+        def array_nl=(value)
+          @array_nl = string_config(:array_nl, value)
+        end
 
         # This proc converts unsupported types into native JSON types.
         attr_reader :as_json
@@ -298,6 +318,12 @@ module JSON
 
         def depth=(depth)
           @depth = depth ? nesting_config("depth", depth) : 0
+        end
+
+        private def string_config(name, value)
+          return '' unless value
+          raise TypeError, "#{name} must be a String" unless String === value
+          value
         end
 
         private def integer_config(value)
@@ -405,11 +431,11 @@ module JSON
 
           max_nesting = max_nesting ? nesting_config("max_nesting", max_nesting) : 0
 
-          @indent = indent || ''
-          @space = space || ''
-          @space_before = space_before || ''
-          @object_nl = object_nl || ''
-          @array_nl = array_nl || ''
+          @indent = string_config(:indent, indent)
+          @space = string_config(:space, space)
+          @space_before = string_config(:space_before, space_before)
+          @object_nl = string_config(:object_nl, object_nl)
+          @array_nl = string_config(:array_nl, array_nl)
           @allow_nan = allow_nan || false
           if as_json
             self.as_json = as_json
