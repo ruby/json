@@ -602,6 +602,144 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal 128, s.buffer_initial_length
   end
 
+  def test_generate_output_around_buffer_capacity_steps
+    # Output lengths on both sides of 32 KiB, where the buffer reaches FBUFFER_STRING_MIN_CAPA
+    # (ext/json/ext/fbuffer/fbuffer.h) and becomes a String, and on both sides of the
+    # 1/FBUFFER_MAX_SLACK_DIVISOR unused capacity past which fbuffer_finalize shrinks it. The returned
+    # String never holds more than a third over its length.
+    generators = {
+      "JSON.generate" => ->(obj) { JSON.generate(obj) },
+      "State#generate" => ->(obj) { JSON::State.new.generate(obj) },
+      "Coder#dump" => ->(obj) { JSON::Coder.new.dump(obj) },
+    }
+    generators.each do |name, generate|
+      [600, 1000, 33_000, 50_000, 70_000, 120_000].each do |size|
+        message = "#{name}, #{size} bytes"
+        ascii = "a" * (size - 4)
+        json = generate.call([ascii])
+        assert_equal %(["#{ascii}"]), json, message
+        assert_equal size, json.bytesize, message
+        assert_same String, json.class, message
+        assert_equal Encoding::UTF_8, json.encoding, message
+        assert_predicate json, :ascii_only?, message
+        refute_predicate json, :frozen?, message
+        if RUBY_ENGINE == "ruby"
+          require "objspace"
+          assert_operator ObjectSpace.memsize_of(json), :<=, size * 4 / 3 + 128, message
+        end
+
+        utf8 = "é" * ((size - 4) / 2)
+        json = generate.call([utf8])
+        assert_equal %(["#{utf8}"]), json, message
+        refute_predicate json, :ascii_only?, message
+        assert_predicate json, :valid_encoding?, message
+
+        json << "appended"
+        assert json.end_with?(%("]appended)), message
+      end
+    end
+  end
+
+  def test_generate_output_growing_past_64_kib_in_small_steps
+    words = Array.new(30_000) { |i| "w#{i}" }
+    json = JSON.generate(words)
+    assert_equal "[" + words.map { |w| %("#{w}") }.join(",") + "]", json
+    assert_operator json.bytesize, :>, 64 * 1024
+    assert_predicate json, :ascii_only?
+  end
+
+  def test_generate_raising_after_buffer_growth
+    failing = Object.new
+    def failing.to_json(*)
+      raise ArgumentError, "boom"
+    end
+
+    [10_000, 100_000].each do |size|
+      assert_raise(ArgumentError) { JSON.generate(["a" * size, failing]) }
+      assert_equal %(["#{"b" * size}"]), JSON.generate(["b" * size])
+    end
+  end
+
+  def test_generate_large_output_with_compaction_in_to_json
+    omit "GC compaction is not supported" unless GC.respond_to?(:compact)
+
+    compacting = Object.new
+    def compacting.to_json(*)
+      Array.new(1_000) { |i| "x#{i}" }
+      GC.compact
+      '"c"'
+    end
+
+    doc = ["a" * 40_000, compacting, "b" * 40_000, compacting, "é" * 20_000]
+    begin
+      json = JSON.generate(doc)
+    rescue NotImplementedError
+      omit "GC compaction is not supported"
+    end
+    assert_equal %(["#{"a" * 40_000}","c","#{"b" * 40_000}","c","#{"é" * 20_000}"]), json
+  end
+
+  if RUBY_ENGINE == "ruby"
+    def test_generate_large_output_returns_young_string_after_gcs
+      require "objspace"
+      aging = Object.new
+      def aging.to_json(*)
+        @control = +"control"
+        4.times { GC.start(full_mark: false) }
+        '"g"'
+      end
+      def aging.control
+        @control
+      end
+
+      json = JSON.generate(["é" * 35_000, aging])
+      json_dump = ObjectSpace.dump(json)
+      omit "minor GCs did not promote a surviving String" unless ObjectSpace.dump(aging.control).include?('"old":true')
+
+      refute_includes json_dump, '"old":true'
+      assert_equal %(["#{"é" * 35_000}","g"]), json
+      assert_equal Encoding::UTF_8, json.encoding
+    end
+
+    def test_heap_dump_during_generation_shows_no_unwritten_bytes
+      require "objspace"
+      dumping = Object.new
+      class << dumping
+        attr_accessor :file
+      end
+      def dumping.to_json(*)
+        ObjectSpace.dump_all(output: file)
+        '"d"'
+      end
+
+      # The dump goes to a file: on Windows, Ruby 2.7 takes minutes to dump the heap to a String.
+      json = nil
+      dump = Tempfile.create("heap-dump") do |file|
+        dumping.file = file
+        # The second String makes the buffer grow once more after becoming a String, to 256 KiB.
+        json = JSON.generate(["a" * 70_000, "b" * 70_000, dumping, "é"])
+        file.rewind
+        file.read
+      end
+      assert_equal %(["#{"a" * 70_000}","#{"b" * 70_000}","d","é"]), json
+      refute_predicate json, :ascii_only?
+      assert_predicate json, :valid_encoding?
+
+      # The dump leaves out "capacity" when it equals "bytesize".
+      buffers = dump.each_line.filter_map do |line|
+        next unless line.include?('"type":"STRING"') && !line.include?('"class"')
+        bytesize = line[/"bytesize":(\d+)/, 1].to_i
+        capacity = (line[/"capacity":(\d+)/, 1] || bytesize).to_i
+        bytesize if capacity == 256 * 1024
+      end
+      refute_empty buffers
+      written_before_dump = %(["#{"a" * 70_000}","#{"b" * 70_000}",).bytesize
+      buffers.each do |bytesize|
+        assert_operator bytesize, :<=, written_before_dump
+      end
+    end
+  end
+
   def test_gc
     pid = fork do
       bignum_too_long_to_embed_as_string = 1234567890123456789012345

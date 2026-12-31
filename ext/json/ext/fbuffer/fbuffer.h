@@ -7,6 +7,8 @@
 enum fbuffer_type {
     FBUFFER_HEAP_ALLOCATED = 0,
     FBUFFER_STACK_ALLOCATED = 1,
+    // ptr points at the bytes of the hidden String in str.
+    FBUFFER_STRING_ALLOCATED = 2,
 };
 
 typedef struct FBufferStruct {
@@ -19,11 +21,21 @@ typedef struct FBufferStruct {
 #endif
     char *ptr;
     VALUE io;
+    // Nothing marks str, so an FBuffer holding one must live on the C stack, where the GC finds it.
+    VALUE str;
 } FBuffer;
 
 #define FBUFFER_STACK_SIZE 512
 #define FBUFFER_IO_BUFFER_SIZE (16384 - 1)
 #define FBUFFER_INITIAL_LENGTH_DEFAULT 1024
+// Capacity at which a buffer without an IO moves into a hidden String. Capacity doubles from
+// FBUFFER_STACK_SIZE, so this happens once a document needs more than 32 KiB. Below it, copying the
+// content into a new String costs less than shrinking a hidden String to fit.
+#define FBUFFER_STRING_MIN_CAPA (64 * 1024)
+// Largest capacity of a hidden String: Ruby keeps one byte past a String's capacity for its terminator.
+#define FBUFFER_STRING_MAX_CAPA ((size_t)RB_LEN_MAX - 1)
+// The String returned by fbuffer_finalize keeps unused capacity of up to 1/FBUFFER_MAX_SLACK_DIVISOR of its capacity.
+#define FBUFFER_MAX_SLACK_DIVISOR 4
 
 #define FBUFFER_PTR(fb) ((fb)->ptr)
 #define FBUFFER_LEN(fb) ((fb)->len)
@@ -67,7 +79,13 @@ static inline void fbuffer_consumed(FBuffer *fb, size_t consumed)
 
 static void fbuffer_free(FBuffer *fb)
 {
-    if (fb->ptr && fb->type == FBUFFER_HEAP_ALLOCATED) {
+    if (fb->type == FBUFFER_STRING_ALLOCATED) {
+        // str is Qfalse once fbuffer_finalize has run, so this resize runs only when generation raised.
+        // It frees the memory now rather than at the next GC.
+        if (fb->str) {
+            rb_str_resize(fb->str, 0);
+        }
+    } else if (fb->ptr && fb->type == FBUFFER_HEAP_ALLOCATED) {
         JSON_SIZED_FREE_N(fb->ptr, fb->capa);
     }
 }
@@ -83,10 +101,46 @@ static void fbuffer_flush(FBuffer *fb)
     fbuffer_clear(fb);
 }
 
+static void fbuffer_check_string_capa(size_t new_capa)
+{
+    if (RB_UNLIKELY(new_capa > FBUFFER_STRING_MAX_CAPA)) {
+        rb_raise(rb_eArgError, "Buffer overflow, the resulting document is too large to be generated");
+    }
+}
+
+// Grows the capacity of the hidden String in str to new_capa bytes. Its length never exceeds the bytes
+// written, so reading it mid-generation, as ObjectSpace.dump_all does, reads no uninitialized memory.
+static void fbuffer_string_resize(FBuffer *fb, size_t new_capa)
+{
+    fbuffer_check_string_capa(new_capa);
+    rb_str_set_len(fb->str, (rb_len_t)fb->len);
+    rb_str_modify_expand(fb->str, (rb_len_t)(new_capa - fb->len));
+    fb->ptr = RSTRING_PTR(fb->str);
+}
+
+static void fbuffer_move_to_string(FBuffer *fb, size_t new_capa)
+{
+    char *old_ptr = fb->ptr;
+    fbuffer_check_string_capa(new_capa);
+    fb->str = rb_obj_hide(rb_str_buf_new((rb_len_t)new_capa));
+    rb_enc_associate_index(fb->str, rb_utf8_encindex());
+    MEMCPY(RSTRING_PTR(fb->str), old_ptr, char, fb->len);
+    fb->ptr = RSTRING_PTR(fb->str);
+    if (fb->type == FBUFFER_HEAP_ALLOCATED) {
+        JSON_SIZED_FREE_N(old_ptr, fb->capa);
+    }
+    fb->type = FBUFFER_STRING_ALLOCATED;
+}
+
 static void fbuffer_realloc(FBuffer *fb, size_t new_capa)
 {
     if (new_capa > fb->capa) {
-        if (fb->type == FBUFFER_STACK_ALLOCATED) {
+        if (fb->type == FBUFFER_STRING_ALLOCATED) {
+            fbuffer_string_resize(fb, new_capa);
+        } else if (!fb->io && new_capa >= FBUFFER_STRING_MIN_CAPA) {
+            // The content of a buffer without an IO becomes the result.
+            fbuffer_move_to_string(fb, new_capa);
+        } else if (fb->type == FBUFFER_STACK_ALLOCATED) {
             const char *old_buffer = fb->ptr;
             fb->ptr = ALLOC_N(char, new_capa);
             fb->type = FBUFFER_HEAP_ALLOCATED;
@@ -122,6 +176,11 @@ static void fbuffer_do_inc_capa(FBuffer *fb, size_t requested)
             break;
         }
         new_capa *= 2;
+    }
+
+    // A buffer without an IO may become a String, whose capacity cannot exceed FBUFFER_STRING_MAX_CAPA.
+    if (!fb->io && new_capa > FBUFFER_STRING_MAX_CAPA && needed_capa <= FBUFFER_STRING_MAX_CAPA) {
+        new_capa = FBUFFER_STRING_MAX_CAPA;
     }
 
     fbuffer_realloc(fb, new_capa);
@@ -265,6 +324,26 @@ static VALUE fbuffer_finalize(FBuffer *fb)
             rb_io_flush(fb->io);
         }
         return fb->io;
+    } else if (fb->type == FBUFFER_STRING_ALLOCATED) {
+        VALUE str = fb->str;
+        fb->str = Qfalse;
+
+        if (RB_OBJ_PROMOTED(str)) {
+            // GCs during generation promoted str to the old generation, where only a major GC
+            // frees it. A young copy is freed by the next minor GC once the caller drops it.
+            VALUE copy = rb_utf8_str_new(fb->ptr, (rb_len_t)fb->len);
+            rb_str_resize(str, 0);
+            return copy;
+        }
+
+        rb_str_set_len(str, (rb_len_t)fb->len);
+        if (fb->capa - fb->len > fb->capa / FBUFFER_MAX_SLACK_DIVISOR) {
+            rb_str_resize(str, (rb_len_t)fb->len);
+        }
+        // The bytes were written through ptr, not through the String API, so the coderange cached
+        // on str may not match them.
+        ENC_CODERANGE_CLEAR(str);
+        return rb_obj_reveal(str, rb_cString);
     } else {
         return rb_utf8_str_new(FBUFFER_PTR(fb), FBUFFER_LEN(fb));
     }
