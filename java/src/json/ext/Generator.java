@@ -528,56 +528,53 @@ public final class Generator {
 
     private static class HashKeyTracker {
         enum KeyType {
-            UNKNOWN,
             STRING,
             SYMBOL,
+            OTHER,
         };
 
-        private KeyType keyType;
-        private boolean done;
-        private RubyHash hash;
+        private final RubyHash hash;
+        private KeyType firstKeyType;
+        private boolean checkKeys;
+        // Written names of the keys converted by user code, by key identity, so the duplicate key
+        // check doesn't run that code again.
+        private RubyHash convertedKeys;
 
         private HashKeyTracker(RubyHash hash) {
             this.hash = hash;
-            this.done = false;
-            this.keyType = KeyType.UNKNOWN;
         }
 
-        public void trackFirst(ThreadContext context, Session session, IRubyObject key) {
-            if (key instanceof RubyString) {
-                this.keyType = KeyType.STRING;
-            } else if (key.getType() == context.runtime.getSymbol()) {
-                this.keyType = KeyType.SYMBOL;
-            } else {
-                this.done = true;
-                report(context, session);
+        private static KeyType keyType(ThreadContext context, IRubyObject key) {
+            if (key instanceof RubyString) return KeyType.STRING;
+            if (key.getType() == context.runtime.getSymbol()) return KeyType.SYMBOL;
+            return KeyType.OTHER;
+        }
+
+        public void track(ThreadContext context, IRubyObject key) {
+            KeyType type = keyType(context, key);
+            if (firstKeyType == null) {
+                firstKeyType = type;
+            } else if (type != firstKeyType) {
+                checkKeys = true;
             }
         }
 
-        public void track(ThreadContext context, Session session, IRubyObject key) {
-            if (!done) {
-                if (keyType == KeyType.STRING) {
-                    if (!(key instanceof RubyString)) {
-                        this.report(context, session);
-                    }
-                } else {
-                    if (!(key.getType() == context.runtime.getSymbol())) {
-                        this.report(context, session);
-                    }
-                }
+        public void recordConverted(ThreadContext context, Session session, IRubyObject key, IRubyObject name) {
+            checkKeys = true;
+            if (session.getState(context).getAllowDuplicateKey()) return;
+            if (convertedKeys == null) {
+                convertedKeys = RubyHash.newHash(context.runtime);
+                convertedKeys.setComparedByIdentity(true);
             }
+            convertedKeys.fastASet(key, name);
         }
 
-        private void report(ThreadContext context, Session session) {
-            this.done = true;
+        public void check(ThreadContext context, Session session) {
+            if (!checkKeys || session.getState(context).getAllowDuplicateKey()) return;
 
-            final RuntimeInfo info = session.getInfo(context);
-            final GeneratorState state = session.getState(context);
-
-            if (!state.getAllowDuplicateKey()) {
-                IRubyObject args[] = new IRubyObject[]{hash};
-                info.jsonModule.get().callMethod(context, "on_mixed_keys_hash", args);
-            }
+            IRubyObject converted = convertedKeys == null ? context.nil : convertedKeys;
+            IRubyObject args[] = new IRubyObject[]{hash, converted};
+            session.getInfo(context).jsonModule.get().callMethod(context, "on_mixed_keys_hash", args);
         }
     }
 
@@ -611,14 +608,11 @@ public final class Generator {
         boolean firstPair = true;
         HashKeyTracker tracker = new HashKeyTracker(object);
         for (RubyHash.RubyHashEntry entry : (Set<RubyHash.RubyHashEntry>) object.directEntrySet()) {
-            if (firstPair) {
-                tracker.trackFirst(context, session, (IRubyObject)entry.getKey());
-            } else {
-                tracker.track(context, session, (IRubyObject)entry.getKey());
-            }
-            processEntry(context, session, buffer, entry, firstPair, objectNl, indent, spaceBefore, space);
+            tracker.track(context, (IRubyObject)entry.getKey());
+            processEntry(context, session, buffer, entry, tracker, firstPair, objectNl, indent, spaceBefore, space);
             firstPair = false;
         }
+        tracker.check(context, session);
         long oldDepth = state.decreaseDepth();
         if (!firstPair && !objectNl.isEmpty()) {
             buffer.write(objectNLBytes);
@@ -651,10 +645,11 @@ public final class Generator {
         }
     }
 
-    private static void processEntry(ThreadContext context, Session session, OutputStream buffer, RubyHash.RubyHashEntry entry, boolean firstPair, ByteList objectNl, byte[] indent, ByteList spaceBefore, ByteList space) {
+    private static void processEntry(ThreadContext context, Session session, OutputStream buffer, RubyHash.RubyHashEntry entry, HashKeyTracker tracker, boolean firstPair, ByteList objectNl, byte[] indent, ByteList spaceBefore, ByteList space) {
         StringEncoder encoder = session.getStringEncoder(context);
 
-        IRubyObject key = (IRubyObject) entry.getKey();
+        final IRubyObject originalKey = (IRubyObject) entry.getKey();
+        IRubyObject key = originalKey;
         IRubyObject value = (IRubyObject) entry.getValue();
 
         try {
@@ -667,12 +662,14 @@ public final class Generator {
             Ruby runtime = context.runtime;
 
             IRubyObject keyStr = castKey(context, key);
+            boolean asJSONCalled = false;
             if (keyStr == null || !(keyStr instanceof RubyString) || !encoder.hasValidEncoding((RubyString)keyStr)) {
                 GeneratorState state = session.getState(context);
                 if (state.strict()) {
                     if (state.getAsJSON() != null) {
                         key = state.getAsJSON().call(context, key, context.getRuntime().getTrue());
                         keyStr = castKey(context, key);
+                        asJSONCalled = true;
                     }
 
                     if (keyStr == null) {
@@ -682,6 +679,11 @@ public final class Generator {
                 else {
                     keyStr = TypeConverter.convertToType(key, runtime.getString(), "to_s");
                 }
+            }
+
+            // Symbols, and Strings that are not subclasses, are written under their own name.
+            if (asJSONCalled || (keyStr != originalKey && !(originalKey instanceof RubySymbol))) {
+                tracker.recordConverted(context, session, originalKey, keyStr);
             }
 
             if (keyStr.getMetaClass() == runtime.getString()) {

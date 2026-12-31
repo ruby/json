@@ -667,7 +667,9 @@ module JSON
             delim = ",#{state.object_nl}"
             result = "{#{state.object_nl}"
             first = true
-            key_type = nil
+            first_key_class = nil
+            check_keys = false
+            converted_keys = nil
             indent = !state.object_nl.empty?
             hash = self
 
@@ -678,24 +680,19 @@ module JSON
             end
 
             hash.each { |key, value|
+              original_key = key
+              converted = !(::String == key.class || ::Symbol == key.class)
               if first
-                if ::String == key.class || ::Symbol == key.class
-                  key_type = key.class
-                elsif !state.allow_duplicate_key?
-                  JSON.send(:on_mixed_keys_hash, hash)
-                end
+                first_key_class = key.class
               else
-                if key_type && !state.allow_duplicate_key? && key_type != key.class
-                  key_type = nil # stop checking
-                  JSON.send(:on_mixed_keys_hash, hash)
-                end
+                check_keys = true if first_key_class != key.class
                 result << delim
               end
               result << state.indent * depth if indent
 
               if state.strict?
                 if state.as_json && (!Generator.native_key?(key) || !Generator.valid_encoding?(key))
-                  original_key = key
+                  converted = true
                   key = state.as_json.call(key, true)
 
                   if !key.equal?(original_key) && Generator.native_key?(key) && !Generator.valid_encoding?(key)
@@ -727,6 +724,11 @@ module JSON
                 raise TypeError, "#{key.class}#to_s returns an instance of #{key_str.class}, expected a String"
               end
 
+              if converted
+                check_keys = true
+                (converted_keys ||= {}.compare_by_identity)[original_key] = key_str unless state.allow_duplicate_key?
+              end
+
               result = "#{result}#{key_json}#{state.space_before}:#{state.space}"
               if state.strict? && !Generator.native_type?(value)
                 if state.as_json
@@ -747,6 +749,7 @@ module JSON
               end
               first = false
             }
+            JSON.send(:on_mixed_keys_hash, hash, converted_keys) if check_keys && !state.allow_duplicate_key?
             depth -= 1
             unless first
               result << state.object_nl
