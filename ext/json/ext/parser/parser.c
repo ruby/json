@@ -62,36 +62,68 @@ static VALUE rb_str_to_interned_str(VALUE str)
 #include "ruby/util.h"
 #endif
 
-// Object names are likely to be repeated, and are frozen.
-// As such we can re-use them if we keep a cache of the ones we've seen so far,
-// and save much more expensive lookups into the global fstring table.
-// This cache implementation is deliberately simple, as we're optimizing for compactness,
-// to be able to fit safely on the stack.
-// As such, binary search into a sorted array gives a good tradeoff between compactness and
-// performance.
-#define JSON_RVALUE_CACHE_CAPA 63
-typedef struct rvalue_cache_struct {
-    int length;
-    VALUE entries[JSON_RVALUE_CACHE_CAPA];
-} rvalue_cache;
+// Object names are likely to repeat, and are frozen, so the parser keeps the object names
+// it parses inside arrays, those json_string_cacheable_p accepts, in this cache. That
+// saves much more expensive lookups in Ruby's fstring table. A ResumableParser treats its
+// top level as an array, so it also keeps the names of the objects there.
+// Set-associative: a name's hash selects a set of JSON_NAME_CACHE_WAYS slots. A full set
+// keeps the names it has rather than replacing one: when a document cycles through more
+// names than the cache holds, the names that went in first keep being found, where
+// replacing the oldest name would evict each one before it came round again.
+// During JSON.parse the cache is on the C stack, where the GC finds its names, so the
+// size of json_name_cache adds to the stack each JSON.parse call uses. A ResumableParser
+// keeps it on the heap, and keeps its names from one document to the next until #clear.
+#define JSON_NAME_CACHE_SET_BITS 6
+#define JSON_NAME_CACHE_SETS (1 << JSON_NAME_CACHE_SET_BITS)
+#define JSON_NAME_CACHE_WAYS 4
+#define JSON_NAME_CACHE_FULL_SET ((1u << JSON_NAME_CACHE_WAYS) - 1)
+// The longest name, in bytes, that the cache keeps.
+#define JSON_NAME_CACHE_MAX_LENGTH 55
 
-static void rvalue_cache_mark(rvalue_cache *cache)
+#if JSON_NAME_CACHE_WAYS > 8
+#error "JSON_NAME_CACHE_WAYS must fit in the bits of json_name_cache.filled"
+#endif
+
+typedef struct json_name_cache_struct {
+    // One byte per set: bit n is 1 when slot n holds a name. A slot whose bit is 0 must
+    // not be read: it may be uninitialized, or hold a name the GC has since freed.
+    uint8_t filled[JSON_NAME_CACHE_SETS];
+    // The interned String, or Symbol with symbolize_names, of each cached name.
+    VALUE entries[JSON_NAME_CACHE_SETS][JSON_NAME_CACHE_WAYS];
+} json_name_cache;
+
+// Empties the cache without touching its slots.
+static void json_name_cache_clear(json_name_cache *cache)
 {
-    for (int index = 0; index < cache->length; index++) {
-        rb_gc_mark_movable(cache->entries[index]);
+    memset(cache->filled, 0, sizeof(cache->filled));
+}
+
+// Marks the cached names, for a cache that isn't on the C stack.
+static void json_name_cache_mark(json_name_cache *cache)
+{
+    for (int set = 0; set < JSON_NAME_CACHE_SETS; set++) {
+        for (int way = 0; way < JSON_NAME_CACHE_WAYS; way++) {
+            if (cache->filled[set] & (1u << way)) {
+                rb_gc_mark_movable(cache->entries[set][way]);
+            }
+        }
     }
 }
 
-static void rvalue_cache_compact(rvalue_cache *cache)
+// Updates the cached names after the GC moves them, for a cache that isn't on the C
+// stack.
+static void json_name_cache_compact(json_name_cache *cache)
 {
-    for (int index = 0; index < cache->length; index++) {
-        cache->entries[index] = rb_gc_location(cache->entries[index]);
+    for (int set = 0; set < JSON_NAME_CACHE_SETS; set++) {
+        for (int way = 0; way < JSON_NAME_CACHE_WAYS; way++) {
+            if (cache->filled[set] & (1u << way)) {
+                cache->entries[set][way] = rb_gc_location(cache->entries[set][way]);
+            }
+        }
     }
 }
 
 static rb_encoding *enc_utf8;
-
-#define JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH 55
 
 static inline VALUE build_interned_string(const char *str, const size_t length)
 {
@@ -108,113 +140,131 @@ static inline VALUE build_symbol(const char *str, const size_t length)
     return rb_str_intern(build_interned_string(str, length));
 }
 
-static void rvalue_cache_insert_at(rvalue_cache *cache, int index, VALUE rstring)
-{
-    MEMMOVE(&cache->entries[index + 1], &cache->entries[index], VALUE, cache->length - index);
-    cache->length++;
-    cache->entries[index] = rstring;
-}
-
-#define rstring_cache_memcmp memcmp
-
-#if JSON_CPU_LITTLE_ENDIAN_64BITS
-#if __has_builtin(__builtin_bswap64)
-#undef rstring_cache_memcmp
-ALWAYS_INLINE(static) int rstring_cache_memcmp(const char *str, const char *rptr, const size_t length)
-{
-    // The libc memcmp has numerous complex optimizations, but in this particular case,
-    // we know the string is small (JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH), so being able to
-    // inline a simpler memcmp outperforms calling the libc version.
-    size_t i = 0;
-
-    for (; i + 8 <= length; i += 8) {
-        uint64_t a, b;
-        memcpy(&a, str + i, 8);
-        memcpy(&b, rptr + i, 8);
-        if (a != b) {
-            a = __builtin_bswap64(a);
-            b = __builtin_bswap64(b);
-            return (a < b) ? -1 : 1;
-        }
-    }
-
-    for (; i < length; i++) {
-        if (str[i] != rptr[i]) {
-            return (str[i] < rptr[i]) ? -1 : 1;
-        }
-    }
-
-    return 0;
-}
-#endif
-#endif
-
-ALWAYS_INLINE(static) int rstring_cache_cmp(const char *str, const size_t length, VALUE rstring)
+// Whether a name's bytes equal a String's. Names are short, so this inlined loop
+// outperforms a call to libc's memcmp.
+ALWAYS_INLINE(static) bool json_name_cache_equal(const char *str, size_t length, VALUE rstring)
 {
     const char *rstring_ptr;
     rb_len_t rstring_length;
-
     RSTRING_GETMEM(rstring, rstring_ptr, rstring_length);
 
-    if (length == (size_t)rstring_length) {
-        return rstring_cache_memcmp(str, rstring_ptr, length);
+    if (length != (size_t)rstring_length) {
+        return false;
+    }
+
+    size_t i = 0;
+    for (; i + 8 <= length; i += 8) {
+        uint64_t a, b;
+        memcpy(&a, str + i, 8);
+        memcpy(&b, rstring_ptr + i, 8);
+        if (a != b) {
+            return false;
+        }
+    }
+    for (; i < length; i++) {
+        if (str[i] != rstring_ptr[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#define JSON_NAME_CACHE_MULTIPLIER 0x9E3779B97F4A7C15ULL
+
+// Mixes up to 8 bytes of a name, packed into one 64-bit word, into its hash.
+static inline uint64_t json_name_cache_mix(uint64_t hash, uint64_t bytes)
+{
+    return (((hash << 5) | (hash >> 59)) ^ bytes) * JSON_NAME_CACHE_MULTIPLIER;
+}
+
+// Hashes every byte of a name, and its length.
+static inline uint64_t json_name_cache_hash_words(const char *str, size_t length)
+{
+    uint64_t hash = length;
+    if (length >= 8) {
+        const char *last = str + length - 8;
+        uint64_t bytes;
+        for (; str < last; str += 8) {
+            memcpy(&bytes, str, 8);
+            hash = json_name_cache_mix(hash, bytes);
+        }
+        memcpy(&bytes, last, 8);
+        hash = json_name_cache_mix(hash, bytes);
+    } else if (length >= 4) {
+        uint32_t head, tail;
+        memcpy(&head, str, 4);
+        memcpy(&tail, str + length - 4, 4);
+        hash = json_name_cache_mix(hash, ((uint64_t)tail << 32) | head);
     } else {
-        return length < (size_t)rstring_length ? -1 : 1;
+        uint64_t bytes = (uint64_t)(unsigned char)str[0]
+            | ((uint64_t)(unsigned char)str[length >> 1] << 8)
+            | ((uint64_t)(unsigned char)str[length - 1] << 16);
+        hash = json_name_cache_mix(hash, bytes);
     }
+    return hash;
 }
 
-ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
+#ifdef __SIZEOF_INT128__
+static inline uint64_t json_name_cache_fold(uint64_t a, uint64_t b)
 {
-    int low = 0;
-    int high = cache->length - 1;
+    __uint128_t product = (__uint128_t)a * b;
+    return (uint64_t)product ^ (uint64_t)(product >> 64);
+}
+#endif
 
-    while (low <= high) {
-        int mid = (high + low) >> 1;
-        VALUE entry = cache->entries[mid];
-        int cmp = rstring_cache_cmp(str, length, entry);
-
-        if (cmp == 0) {
-            return entry;
-        } else if (cmp > 0) {
-            low = mid + 1;
+// Returns the hash that selects a name's set.
+static inline uint64_t json_name_cache_hash(const char *str, size_t length)
+{
+    JSON_ASSERT(length > 0);
+#ifdef __SIZEOF_INT128__
+    if (length <= 16) {
+        uint64_t head, tail;
+        if (length >= 8) {
+            memcpy(&head, str, 8);
+            memcpy(&tail, str + length - 8, 8);
+        } else if (length >= 4) {
+            uint32_t head32, tail32;
+            memcpy(&head32, str, 4);
+            memcpy(&tail32, str + length - 4, 4);
+            head = head32;
+            tail = tail32;
         } else {
-            high = mid - 1;
+            head = (uint64_t)(unsigned char)str[0] | ((uint64_t)(unsigned char)str[length >> 1] << 8);
+            tail = (unsigned char)str[length - 1];
+        }
+        // The constants, from wyhash, keep a word of zeros from zeroing the product.
+        return json_name_cache_fold(head ^ 0xA0761D6478BD642FULL, tail ^ length ^ 0xE7037ED1A0B428DBULL);
+    }
+#endif
+    return json_name_cache_hash_words(str, length);
+}
+
+// Returns the interned String, or Symbol when symbolize is set, for a name: from the
+// cache when it holds the name, otherwise built anew and kept in the cache if the name's
+// set has an empty slot.
+ALWAYS_INLINE(static) VALUE json_name_cache_fetch(json_name_cache *cache, const char *str, size_t length, bool symbolize)
+{
+    uint32_t set = (uint32_t)(json_name_cache_hash(str, length) >> (64 - JSON_NAME_CACHE_SET_BITS));
+    VALUE *entries = cache->entries[set];
+    unsigned int filled = cache->filled[set];
+
+    for (int way = 0; way < JSON_NAME_CACHE_WAYS; way++) {
+        if (filled & (1u << way)) {
+            VALUE entry = entries[way];
+            if (json_name_cache_equal(str, length, symbolize ? rb_sym2str(entry) : entry)) {
+                return entry;
+            }
         }
     }
 
-    VALUE rstring = build_interned_string(str, length);
-
-    if (cache->length < JSON_RVALUE_CACHE_CAPA) {
-        rvalue_cache_insert_at(cache, low, rstring);
+    VALUE entry = symbolize ? build_symbol(str, length) : build_interned_string(str, length);
+    if (filled != JSON_NAME_CACHE_FULL_SET) {
+        int way = 0;
+        while (filled & (1u << way)) way++;
+        cache->filled[set] = (uint8_t)(filled | (1u << way));
+        entries[way] = entry;
     }
-    return rstring;
-}
-
-static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
-{
-    int low = 0;
-    int high = cache->length - 1;
-
-    while (low <= high) {
-        int mid = (high + low) >> 1;
-        VALUE entry = cache->entries[mid];
-        int cmp = rstring_cache_cmp(str, length, rb_sym2str(entry));
-
-        if (cmp == 0) {
-            return entry;
-        } else if (cmp > 0) {
-            low = mid + 1;
-        } else {
-            high = mid - 1;
-        }
-    }
-
-    VALUE rsymbol = build_symbol(str, length);
-
-    if (cache->length < JSON_RVALUE_CACHE_CAPA) {
-        rvalue_cache_insert_at(cache, low, rsymbol);
-    }
-    return rsymbol;
+    return entry;
 }
 
 /* rvalue stack */
@@ -447,7 +497,7 @@ typedef struct JSON_ParserStateStruct {
     const char *end;
     rvalue_stack *value_stack;
     json_frame_stack *frames;
-    rvalue_cache name_cache;
+    json_name_cache *name_cache;
     size_t in_array;
     size_t current_nesting;
     VALUE parser;
@@ -1006,7 +1056,8 @@ static inline bool json_string_cacheable_p(const char *string, size_t length)
     // Simple heuristics:
     //  - Common names aren't likely to be very long. So we just don't cache names above an arbitrary threshold.
     //  - If the first character isn't a letter, we're much less likely to see this string again.
-    return length <= JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH && rb_isalpha(string[0]);
+    // The leading letter also means that the name cache never hashes an empty name.
+    return length <= JSON_NAME_CACHE_MAX_LENGTH && rb_isalpha(string[0]);
 }
 
 static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserConfig *config, const char *string, const char *stringEnd, bool is_name)
@@ -1016,16 +1067,7 @@ static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserCon
     size_t bufferSize = stringEnd - string;
 
     if (is_name && state->in_array && RB_LIKELY(json_string_cacheable_p(string, bufferSize))) {
-        VALUE cached_key;
-        if (RB_UNLIKELY(symbolize)) {
-            cached_key = rsymbol_cache_fetch(&state->name_cache, string, bufferSize);
-        } else {
-            cached_key = rstring_cache_fetch(&state->name_cache, string, bufferSize);
-        }
-
-        if (RB_LIKELY(cached_key)) {
-            return cached_key;
-        }
+        return json_name_cache_fetch(state->name_cache, string, bufferSize, symbolize);
     }
 
     return build_string(string, stringEnd, intern, symbolize);
@@ -2337,6 +2379,8 @@ static VALUE cParser_parse(JSON_ParserConfig *config, VALUE src)
 
     VALUE value_stack_handle = 0;
     VALUE frame_stack_handle = 0;
+    json_name_cache name_cache;
+    json_name_cache_clear(&name_cache);
     JSON_ParserState _state = {
         .start = start,
         .cursor = start,
@@ -2345,6 +2389,7 @@ static VALUE cParser_parse(JSON_ParserConfig *config, VALUE src)
         .value_stack_handle = &value_stack_handle,
         .frames = &frames,
         .frame_stack_handle = &frame_stack_handle,
+        .name_cache = &name_cache,
     };
     JSON_ParserState *state = &_state;
 
@@ -2468,7 +2513,7 @@ static void JSON_ResumableParser_mark(void *ptr)
     JSON_ResumableParser *parser = (JSON_ResumableParser *)ptr;
     JSON_ParserConfig_mark(&parser->config);
     rvalue_stack_mark(&parser->value_stack);
-    rvalue_cache_mark(&parser->state.name_cache);
+    if (parser->state.name_cache) json_name_cache_mark(parser->state.name_cache);
     rb_gc_mark(parser->buffer); // pin the buffer
     rb_gc_mark_movable(parser->state.parser);
 }
@@ -2478,6 +2523,7 @@ static void JSON_ResumableParser_free(void *ptr)
     JSON_ResumableParser *parser = (JSON_ResumableParser *)ptr;
     rvalue_stack_free_buffer(&parser->value_stack);
     json_frame_stack_free_buffer(&parser->frames);
+    if (parser->state.name_cache) JSON_SIZED_FREE(parser->state.name_cache);
 #ifndef HAVE_RUBY_TYPED_EMBEDDABLE
     JSON_SIZED_FREE(parser);
 #endif
@@ -2489,6 +2535,7 @@ static size_t JSON_ResumableParser_memsize(const void *ptr)
     size_t memsize = JSON_ParserConfig_memsize(&parser->config);
     memsize += rvalue_stack_memsize(&parser->value_stack);
     memsize += json_frame_stack_memsize(&parser->frames);
+    if (parser->state.name_cache) memsize += sizeof(json_name_cache);
 #ifndef HAVE_RUBY_TYPED_EMBEDDABLE
     memsize += (
         sizeof(JSON_ResumableParser)
@@ -2506,7 +2553,7 @@ static void JSON_ResumableParser_compact(void *ptr)
     JSON_ResumableParser *parser = (JSON_ResumableParser *)ptr;
     JSON_ParserConfig_compact(&parser->config);
     rvalue_stack_compact(&parser->value_stack);
-    rvalue_cache_compact(&parser->state.name_cache);
+    if (parser->state.name_cache) json_name_cache_compact(parser->state.name_cache);
     parser->buffer = rb_gc_location(parser->buffer);
     parser->state.parser = rb_gc_location(parser->state.parser);
 }
@@ -2745,6 +2792,13 @@ static JSON_ResumableParser *ResumableParser_acquire(VALUE self, bool lock)
  */
 static VALUE cResumableParser_parse(VALUE self)
 {
+    // Allocates the name cache on the first parse, before locking the parser, so that
+    // running out of memory leaves the parser unlocked.
+    JSON_ResumableParser *unlocked = cResumableParser_get(self);
+    if (!unlocked->state.name_cache) {
+        unlocked->state.name_cache = ZALLOC(json_name_cache);
+    }
+
     JSON_ResumableParser *parser = ResumableParser_acquire(self, true);
 
     if (parser->complete) {
@@ -2883,7 +2937,7 @@ static VALUE cResumableParser_clear(VALUE self)
     parser->resume_scan = 0;
     parser->frames.head = 0;
     parser->value_stack.head = 0;
-    parser->state.name_cache.length = 0;
+    if (parser->state.name_cache) json_name_cache_clear(parser->state.name_cache);
     parser->state.current_nesting = 0;
     parser->state.in_array = 1;
     parser->state.start = parser->state.cursor = parser->state.end = NULL;

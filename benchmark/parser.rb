@@ -49,6 +49,8 @@ benchmark_parsing "test from oj", <<~'JSON'
   "e":{"zero":null,"one":1,"two":2,"three":[3],"four":[0,1,2,3,4]},"f":null,
   "h":{"a":{"b":{"c":{"d":{"e":{"f":{"g":null}}}}}}},"i":[[[[[[[null]]]]]]]}
 JSON
+benchmark_parsing "3 names x 100 objects", JSON.dump(Array.new(100) { |i| { "result_type" => i, "notifications" => i, "coordinates" => i } })
+benchmark_parsing "20 objects cycling through 400 names", JSON.dump(Array.new(20) { (0...400).to_h { |j| ["field_#{j}", j] } })
 
 benchmark_parsing "activitypub.json", File.read("#{__dir__}/data/activitypub.json")
 benchmark_parsing "twitter.json", File.read("#{__dir__}/data/twitter.json")

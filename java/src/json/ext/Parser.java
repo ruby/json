@@ -254,11 +254,8 @@ public class Parser extends RubyObject {
         // including after negation. Mirrors parser.c's MAX_FAST_INTEGER_SIZE.
         private static final int MAX_FAST_INTEGER_SIZE = 18;
 
-        // Same idea as the rvalue_cache in the C extension.
-        // 
-        // This is bigger than the C implementation as this is 
-        // heap allocated.
         private static final int KEY_CACHE_CAPA = 128;
+        // In bytes.
         private static final int KEY_CACHE_MAX_ENTRY_LENGTH = 55;
 
         private static final long SPACES = 0x2020202020202020L;

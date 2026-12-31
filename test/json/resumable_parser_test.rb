@@ -1061,11 +1061,91 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_raise(TypeError) { parser.send(:initialize, symbolize_names: true) }
   end
 
+  def test_object_names_across_compaction
+    omit "GC compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
+
+    names = Array.new(100) { |i| "compacted_name_#{i}" }
+    [String, Symbol].each do |name_class|
+      parser = new_parser(symbolize_names: name_class == Symbol)
+      keys = name_class == Symbol ? names.map(&:to_sym) : names
+      parser << '[' + names.map { |name| %({"#{name}": 1}) }.join(',') + ','
+      refute parser.parse
+      begin
+        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      rescue NotImplementedError
+        omit "GC compaction is not supported on this platform"
+      rescue ArgumentError # Before Ruby 3.2, expand_heap: was named double_heap:.
+        GC.verify_compaction_references(double_heap: true, toward: :empty)
+      end
+      if RUBY_ENGINE == "ruby"
+        require "objspace"
+        # The parser has consumed its buffer, so the only Strings, or Symbols, that it
+        # marks are the names in its cache, which compaction must have updated.
+        cached = ObjectSpace.reachable_objects_from(parser).grep(name_class)
+        refute_empty cached
+        assert cached.all? { |name| keys.include?(name) }, "cached names are stale after compaction"
+      end
+      parser << names.map { |name| %({"#{name}": 2}) }.join(',') + ']'
+      assert parser.parse
+
+      expected = keys.map { |key| { key => 1 } } + keys.map { |key| { key => 2 } }
+      assert_equal expected, parser.value
+    end
+  end
+
+  # How many of 200 names the parser's name cache must keep alive: more than the 128 it
+  # would keep if it marked only two of the four slots in each of its 64 sets.
+  CACHED_NAMES_ALIVE = 150
+
+  def test_cached_object_names_stay_marked
+    # The document is parsed on a thread that then ends, so that no stale reference on
+    # this thread's stack, which the GC scans conservatively, can keep the names alive:
+    # only the parser's name cache can.
+    json = '[' + Array.new(200) { |i| %({"kept_name_#{i}": 1}) }.join(',') + ']'
+    Thread.new { @parser << json; @parser.parse; @parser.value; nil }.join
+    GC.start
+    if RUBY_ENGINE == "ruby"
+      assert_operator count_heap_strings(/\Akept_name_\d+\z/), :>=, CACHED_NAMES_ALIVE, "cached names aren't marked"
+    end
+
+    @parser << json
+    assert @parser.parse
+    assert_equal Array.new(200) { |i| { "kept_name_#{i}" => 1 } }, @parser.value
+  end
+
+  def test_clear_releases_object_names
+    # The document is parsed on a thread that then ends, so that no stale reference on
+    # this thread's stack, which the GC scans conservatively, can keep the names alive:
+    # only the parser's name cache can.
+    json = '[' + Array.new(200) { |i| %({"released_name_#{i}": 1}) }.join(',') + ']'
+    Thread.new { @parser << json; @parser.parse; @parser.value; nil }.join
+    if RUBY_ENGINE == "ruby"
+      GC.start
+      assert_operator count_heap_strings(/\Areleased_name_\d+\z/), :>=, CACHED_NAMES_ALIVE, "names aren't cached"
+    end
+    @parser.clear
+    if RUBY_ENGINE == "ruby"
+      3.times { GC.start }
+      assert_equal 0, count_heap_strings(/\Areleased_name_\d+\z/), "names stay alive after clear"
+    end
+
+    @parser << json
+    assert @parser.parse
+    assert_equal Array.new(200) { |i| { "released_name_#{i}" => 1 } }, @parser.value
+  end
+
   def test_zero_mantissa_and_leading_zero_exponents
     assert_resumed_parsing('[0e2147483647, -0e2147483647, 0.0e9999999999, 1e00000000000000000001, 1e00000000000000000000, 1e-00000000000000000001, 1e-00000000000000000000]')
   end
 
   private
+
+  # Counts the Strings in the heap that match the pattern, including any the GC hasn't
+  # collected yet.
+  def count_heap_strings(pattern)
+    # The list is taken before matching, so that the copies String#b makes aren't counted.
+    ObjectSpace.each_object(String).to_a.count { |string| string.b.match?(pattern) }
+  end
 
   def assert_parse_error(json, expected_error_message = nil)
     parser = new_parser

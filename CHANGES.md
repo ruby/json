@@ -9,6 +9,7 @@
 * Fix `JSON::ParserError` messages saying `EOF` when the unexpected character is a raw tab, newline, carriage return or NULL byte. Control characters in the quoted source text are now escaped as `JSON.generate` would, e.g. `'\t'` or `'\u0001'`.
 * JRuby: report control characters in strings, NULL bytes, unexpected characters, missing object keys and trailing data with the same messages and positions as the C extension.
 * Fix a crash when a parser's `symbolize_names` changes after it has cached object names. A `JSON::Parser::Config` or `JSON::ResumableParser` made with `allocate` now raises `TypeError` when used before `#initialize` has completed, and `JSON::Parser::Config#initialize` and `#initialize_copy` raise `TypeError` on a config that is already initialized.
+* C extension: speed up parsing arrays of objects that repeat names. The parser's name cache now holds up to 256 names and finds them by hash. About 10% faster on `twitter.json`, and a third faster with `symbolize_names`. Arrays of small objects with only a few distinct names may parse a few percent slower, and `JSON.parse` uses about 1.6 KB more C stack per call.
 
 ### 2026-12-22 (3.3.2)
 
