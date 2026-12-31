@@ -250,12 +250,22 @@ final class StringDecoder extends ByteListTranscoder {
                                   context.runtime.newString(message));
     }
 
-    protected RaiseException invalidControlChar(ThreadContext context) {
-        ByteList message = new ByteList(
-                ByteList.plain("invalid ASCII control character in string: "));
-        message.append(src, charStart, srcEnd - charStart);
-        return Utils.newException(context, Utils.M_PARSER_ERROR,
-                                  context.runtime.newString(message));
+    /**
+     * Thrown on a raw control character, so that the parser can report it
+     * with the same message and position as the C extension.
+     */
+    static final class ControlCharacterError extends RuntimeException {
+        // The control character's offset in the source ByteList.
+        final int offset;
+
+        ControlCharacterError(int offset) {
+            super(null, null, false, false);
+            this.offset = offset;
+        }
+    }
+
+    protected ControlCharacterError invalidControlChar(ThreadContext context) {
+        return new ControlCharacterError(charStart);
     }
 
     protected RaiseException invalidEscape(ThreadContext context) {

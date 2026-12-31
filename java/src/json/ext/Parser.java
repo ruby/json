@@ -245,6 +245,8 @@ public class Parser extends RubyObject {
     private static final class ParserSession {
         private static final int INITIAL_FRAME_CAPACITY = 32;
         private static final int INITIAL_VALUE_CAPACITY = 64;
+        // Mirrors parser.c's PARSE_ERROR_FRAGMENT_LEN.
+        private static final int PARSE_ERROR_FRAGMENT_LEN = 32;
 
         // Integers with fewer than this many digits are built directly from a
         // long accumulated during the digit scan; longer ones fall back to
@@ -354,7 +356,7 @@ public class Parser extends RubyObject {
             // Only trailing whitespace (and comments) may follow the document.
             eatWhitespace();
             if (cursor < end) {
-                throw unexpectedToken(cursor, end);
+                throw syntaxErrorAt("unexpected token at end of stream ", cursor);
             }
             return result;
         }
@@ -440,9 +442,12 @@ public class Parser extends RubyObject {
                                 continue;
                             }
                             case 0:
+                                if (cursor < end) {
+                                    throw syntaxErrorAt("unexpected NULL byte: ", cursor);
+                                }
                                 throw parseError("unexpected end of input");
                             default:
-                                throw unexpectedToken(cursor, end);
+                                throw syntaxErrorAt("unexpected character: ", cursor);
                         }
 
                         pushValue(value);
@@ -457,7 +462,8 @@ public class Parser extends RubyObject {
                             frame.phase = FramePhase.OBJECT_COLON;
                             continue;
                         }
-                        throw unexpectedToken(cursor, end);
+                        // Like the C extension, the first key's message has no colon.
+                        throw syntaxErrorAt(valueTop == frame.valueStackHead ? "expected object key, got " : "expected object key, got: ", cursor);
                     }
 
                     case OBJECT_COLON: {
@@ -789,13 +795,14 @@ public class Parser extends RubyObject {
         }
 
         private ByteList decodeString(ThreadContext context, ByteList byteList, int start, int end, boolean isAscii) {
-            if (isAscii) {
-                return decoder.decodeNoValidate(context, byteList, start, end, chunks);
+            try {
+                if (isAscii || !validateUTF8Strings) {
+                    return decoder.decodeNoValidate(context, byteList, start, end, chunks);
+                }
+                return decoder.decode(context, byteList, start, end);
+            } catch (StringDecoder.ControlCharacterError e) {
+                throw syntaxErrorAt("invalid ASCII control character in string: ", byteList.begin() + e.offset);
             }
-            if (!validateUTF8Strings) {
-                return decoder.decodeNoValidate(context, byteList, start, end, chunks);
-            }
-            return decoder.decode(context, byteList, start, end);
         }
 
         private static boolean isLetter(byte b) {
@@ -1020,6 +1027,59 @@ public class Parser extends RubyObject {
             RubyString msg = context.runtime.newString("unexpected token at '")
                     .cat(data, absStart, Math.min(absEnd - absStart, 32))
                     .cat((byte)'\'');
+            return parseError(Utils.scrubMessage(context, msg), null);
+        }
+
+        // Like build_parse_error_message in parser.c: quotes the source at the given position up to
+        // the next whitespace or NUL byte, at most PARSE_ERROR_FRAGMENT_LEN bytes, escaping control
+        // characters as JSON.generate would.
+        private RaiseException syntaxErrorAt(String prefix, int at) {
+            cursor = at;
+            RubyString msg = context.runtime.newString(prefix);
+            if (at >= end) {
+                msg.catString("EOF");
+                return parseError(msg, null);
+            }
+
+            int len = 0;
+            while (len < PARSE_ERROR_FRAGMENT_LEN && at + len < end) {
+                byte b = data[at + len];
+                if (b == 0 || b == '\n' || b == ' ' || b == '\t' || b == '\r') {
+                    break;
+                }
+                len++;
+            }
+            if (len == 0) {
+                // The position is on the byte that ends a fragment, e.g. a raw tab in a string.
+                len = 1;
+            } else if (len == PARSE_ERROR_FRAGMENT_LEN) {
+                // Don't split a multibyte character at the byte limit.
+                int minLen = len - 3;
+                while (len > minLen && at + len < end && (data[at + len] & 0xC0) == 0x80) {
+                    len--;
+                }
+            }
+
+            msg.cat((byte) '\'');
+            int runStart = at;
+            for (int i = at; i < at + len; i++) {
+                int b = data[i];
+                if (b < 0 || b >= 0x20) {
+                    continue;
+                }
+                msg.cat(data, runStart, i - runStart);
+                switch (b) {
+                    case '\b': msg.catString("\\b"); break;
+                    case '\t': msg.catString("\\t"); break;
+                    case '\n': msg.catString("\\n"); break;
+                    case '\f': msg.catString("\\f"); break;
+                    case '\r': msg.catString("\\r"); break;
+                    default: msg.catString(String.format("\\u%04x", b)); break;
+                }
+                runStart = i + 1;
+            }
+            msg.cat(data, runStart, at + len - runStart);
+            msg.cat((byte) '\'');
             return parseError(Utils.scrubMessage(context, msg), null);
         }
 
