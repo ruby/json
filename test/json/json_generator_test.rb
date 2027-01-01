@@ -327,6 +327,22 @@ class JSONGeneratorTest < Test::Unit::TestCase
     JSON
   end
 
+  def test_state_new_accepts_hash_convertible_options
+    options = Object.new
+    def options.to_hash
+      { indent: "  ", object_nl: "\n" }
+    end
+    assert_equal "{\n  \"a\":1\n}", State.new(options).generate({ "a" => 1 })
+
+    options = Object.new
+    def options.to_h
+      { indent: "  ", object_nl: "\n" }
+    end
+    assert_equal "{\n  \"a\":1\n}", State.new(options).generate({ "a" => 1 })
+
+    assert_raise(TypeError) { State.new(42) }
+  end
+
   def test_own_state
     state = State.new
     json = generate(@hash, state)
