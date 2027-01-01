@@ -213,7 +213,7 @@ module JSON
           @sort_keys             = false
           @allow_duplicate_key   = false
           @rfc8785               = false
-          _configure(**opts) if opts
+          configure(opts) if opts
         end
 
         # This string is used to indent levels in the JSON text.

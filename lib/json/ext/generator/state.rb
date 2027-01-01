@@ -11,9 +11,7 @@ module JSON
         # Argument +opts+, if given, contains a \Hash of options for the generation.
         # See {Generating Options}[rdoc-ref:JSON@Generating+Options].
         def initialize(opts = nil)
-          if opts && !opts.empty?
-            configure(opts)
-          end
+          configure(opts) if opts
         end
 
         # call-seq: configure(opts)
